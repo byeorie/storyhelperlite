@@ -458,18 +458,27 @@ function save(opts){
       alert("이 브라우저에 임시 저장할 공간이 부족합니다.\n작품 내용은 서버에 저장되지만, 인터넷이 끊긴 상태에서는 저장되지 않을 수 있습니다.\n사용하지 않는 작품을 정리하거나 브라우저 저장 공간을 비워주세요.");
     }
   }
-  const el=document.getElementById("saveStatus");
-  if(el){ el.textContent=localOk?"저장됨":"임시 저장 공간 부족"; el.style.opacity=1; setTimeout(()=>el.style.opacity=.4,1000); }
   /* (2026-09-08) 로그인 상태라도 "서버에서 내 데이터를 불러오기 전"에는 서버에 저장하지 않는다
      (auth.js serverSaveReady 참고 — 빈 화면이 서버 데이터를 덮어쓰는 사고 방지).
-     그 경우엔 실제로 서버에 안 올라가므로 정직하게 "저장 실패"로 표시한다. */
-  const canServer = typeof serverSaveReady==="function" ? serverSaveReady() : (typeof getToken==="function" && !!getToken());
+     그 경우엔 실제로 서버에 안 올라가므로 정직하게 "저장 실패"로 표시한다.
+     (2026-11-29) 로그인 중에는 상단 "저장됨"(#saveStatus)도 서버 기준으로 표시한다(auth.js setSyncUI) —
+     예전에는 브라우저 저장 기준이라 서버 저장이 계속 실패해도 "저장됨"으로 보였다. */
+  const loggedIn = typeof getToken==="function" && !!getToken();
+  const canServer = typeof serverSaveReady==="function" ? serverSaveReady() : loggedIn;
+  const el=document.getElementById("saveStatus");
+  if(el && !loggedIn){ el.textContent=localOk?"저장됨":"임시 저장 공간 부족"; el.style.opacity=1; setTimeout(()=>el.style.opacity=.4,1000); }
   if(canServer){
     projSaveState[DB.current]="pending"; updateTabDot(DB.current);
     showSaveToast("saving"); // 서버 저장이 끝나면 doServerSave(auth.js)가 "saved"/"error"로 바꾼다
-  }else if(typeof getToken==="function" && getToken()){
+    /* 이미 문제 상태(빨간 막대)면 성공할 때까지 그대로 둔다 — 저장할 때마다 "저장 중"으로 덮어 가리지 않도록 */
+    if(typeof setSyncUI==="function" && !(typeof syncUiState!=="undefined" && (syncUiState==="error"||syncUiState==="toolarge"))) setSyncUI("saving");
+  }else if(loggedIn){
     projSaveState[DB.current]="error"; updateTabDot(DB.current);
     showSaveToast("error"); // 로그인은 했지만 서버 연결이 안 된 상태 — 로컬에만 저장됨
+    /* (2026-11-29) 서버에 못 올라간 글이 있다는 표시 — 창을 닫거나 로그아웃할 때 확인 창을 띄우는 데 쓴다 */
+    if(typeof localOnlyEdits!=="undefined") localOnlyEdits=true;
+    if(typeof setSyncUI==="function") setSyncUI(typeof serverLoadAlerted!=="undefined" && serverLoadAlerted ? "blocked" : "loading",
+      "서버에서 작품을 불러오지 못해, 지금 쓰는 글은 서버에 저장되지 않습니다. 창을 닫지 마세요 — 자동으로 다시 연결하고 있습니다.");
   }else{
     showSaveToast("saved"); // 로그인 전(로컬 전용)에는 저장이 즉시 끝나므로 바로 완료 표시
   }

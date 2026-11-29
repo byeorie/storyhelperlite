@@ -69,6 +69,13 @@ export async function onRequestPost({ request, env }) {
   }
 
   const json = JSON.stringify(body.data);
+  /* (2026-11-29) D1은 한 줄(값 하나)에 2,000,000바이트까지만 저장된다. 넘으면 예전에는 D1 오류로 500이 났다 —
+     분명한 응답(413)으로 돌려줘 화면에서 "데이터가 너무 커서 저장되지 않음"을 알릴 수 있게 한다. 저장된 데이터는 건드리지 않는다.
+     auth.js SERVER_MAX_BYTES와 같은 값. */
+  const bytes = new TextEncoder().encode(json).length;
+  if (bytes > 1950000) {
+    return jsonResponse({ error: "작품 데이터가 너무 커서 저장할 수 없습니다.", tooLarge: true, bytes }, 413);
+  }
   const now = nowSec();
   /* (2026-11-24) 덮어쓰기 직전 상태를 이전 버전으로 보관(1시간에 한 번) — 관리자 화면에서 학생별로 되돌릴 수 있다(_utils.js snapshotUserData) */
   await snapshotUserData(env, auth.user.id, "auto", false);

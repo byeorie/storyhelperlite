@@ -322,6 +322,7 @@ async function signOut() {
   if (typeof resetServerSaveCache === "function") resetServerSaveCache();
   clearAuth();
   setLoggedOutUI();
+  setSyncUI("saved"); // 로그아웃 상태에서는 브라우저 저장 기준 — 빨간 막대는 닫는다
 }
 
 /* ===== 로그인/회원가입/찾기 폼 전환 ===== */
@@ -619,6 +620,10 @@ async function loadFromServer() {
   if (res.status === 401) { signOut(); return; }
   if (res.ok && res.body) {
     serverLoadRetries = 0;
+    clearTimeout(serverLoadRetryTimer);
+    /* (2026-11-29) 불러오기 전에 쓴 글은 아래 합치기가 서버로 올린다 — 이제부터는 lastSavedJson 비교로 추적 */
+    localOnlyEdits = false;
+    if (syncUiState === "blocked" || syncUiState === "loading") setSyncUI("saved");
     const data = res.body.data;
     const rev = Number(res.body.rev) || 0;
     /* 이 브라우저에 남아 있는 내용이 지금 로그인한 계정의 것인지(다른 계정이 쓰던 PC가 아닌지) */
@@ -713,13 +718,17 @@ async function loadFromServer() {
        (2026-11-18) 이미 한 번 불러온 뒤의 "다시 확인"이 실패한 경우에는 저장을 막지 않는다 —
        저장은 rev 확인을 거치므로 덮어쓸 위험이 없다. */
     if (serverDataLoaded) { if (st) st.innerHTML = CLOUD_ICON + " 서버 확인 실패"; return; }
+    /* (2026-11-29) 4번 실패한 뒤에도 30초마다 계속 다시 시도하고(예전에는 그대로 멈춤), 화면 아래 빨간 막대로 계속 알린다 */
+    clearTimeout(serverLoadRetryTimer);
     if (serverLoadRetries < 4) {
       serverLoadRetries++;
       if (st) st.innerHTML = CLOUD_ICON + " 서버 연결 실패 — 다시 시도 중…";
-      clearTimeout(serverLoadRetryTimer);
+      setSyncUI("loading");
       serverLoadRetryTimer = setTimeout(loadFromServer, 3000);
     } else {
       if (st) st.innerHTML = CLOUD_ICON + " 서버 연결 실패";
+      setSyncUI("blocked", "서버에서 작품을 불러오지 못해, 지금 쓰는 글은 서버에 저장되지 않습니다. 창을 닫지 마세요 — 자동으로 다시 연결하고 있습니다.");
+      serverLoadRetryTimer = setTimeout(loadFromServer, 30000);
       if (!serverLoadAlerted) {
         serverLoadAlerted = true;
         alert("서버에서 작품을 불러오지 못했습니다.\n\n지금 작업한 내용은 이 브라우저에만 저장되고 서버에는 올라가지 않습니다.\n페이지를 새로고침(F5)해 보시고, 계속 같은 메시지가 나오면 담당 교수님께 알려주세요.");
@@ -739,14 +748,90 @@ let serverSaveRetryTimer = null;
    (2) SAVE_DEBOUNCE_MS: 자동저장 대기시간을 0.6초 → 2.5초로 늘려, 글을 이어 쓰는 동안 발생하는
        저장 횟수를 줄인다. 탭을 닫거나 화면을 벗어날 때는 아래 flushPendingServerSave()가 대기 중이던
        저장을 즉시 내보내므로 유실 위험은 늘지 않는다.
-   주의: lastSavedJson은 "서버에 실제로 올라간 내용"만 기억해야 한다. */
+   주의: lastSavedJson은 "서버에 실제로 올라간 내용"만 기억해야 한다.
+   (2026-11-29) SAVE_MAX_WAIT_MS: 2.5초 넘게 쉬지 않고 계속 쓰면 디바운스가 계속 밀려 한 번도 저장되지 않았다
+   (그 상태로 창을 닫으면 그동안 쓴 글이 통째로 서버에 안 올라감 — 재현 확인). 계속 쓰는 중에도 10초에 한 번은 보낸다. */
 const SAVE_DEBOUNCE_MS = 2500;
+const SAVE_MAX_WAIT_MS = 10000;
 let lastSavedJson = null;
+let serverSaveMaxTimer = null;
 function dbJson() { try { return JSON.stringify(DB); } catch (e) { return null; } }
 function resetServerSaveCache() {
   lastSavedJson = null;
   serverRev = null;
   syncBase = null;
+  serverSaveFailStreak = 0;
+  tooLargeBytes = 0;
+  localOnlyEdits = false;
+  clearTimeout(serverSaveRetryTimer); serverSaveRetryTimer = null;
+  clearTimeout(serverSaveMaxTimer); serverSaveMaxTimer = null;
+}
+
+/* ===== (2026-11-29) "서버에 아직 안 올라간 글" 추적 =====
+   예전에는 "대기 중인 저장 타이머가 있는지"만 보고 창을 벗어날 때 저장을 내보냈다. 그래서
+   저장이 실패한 뒤(타이머 없음)나 로그아웃할 때는 서버에 못 올라간 글이 있어도 아무것도 보내지 않았고,
+   학생은 다른 PC에서 로그인해서야 글이 없다는 것을 알았다. 이제 "서버에 마지막으로 올라간 내용과 지금 내용이
+   다른지"를 직접 비교한다. 서버 데이터(D1)는 건드리지 않는다 — 브라우저 쪽 저장 방식만 바뀐다. */
+let localOnlyEdits = false;   // 서버 저장이 막힌 상태(불러오기 전·불러오기 실패)에서 쓴 글이 있는지 — app.js save()가 켠다
+let serverSaveFailStreak = 0; // 연속 저장 실패 횟수
+let tooLargeBytes = 0;        // 데이터가 너무 커서 저장하지 못한 경우 그 크기(바이트)
+/* D1은 한 줄(학생 한 명의 전체 데이터)에 2,000,000바이트까지만 저장된다 — functions/api/data.js와 같은 값 */
+const SERVER_MAX_BYTES = 1950000;
+const SERVER_WARN_BYTES = 1500000;
+let sizeWarned = false;
+function hasUnsentChanges() {
+  if (!getToken()) return false;
+  if (!serverSaveReady() || serverRev === null) return localOnlyEdits;
+  if (saveToServerTimer || serverSaveInFlight || serverSaveRetryTimer || serverSaveMaxTimer) return true;
+  const j = dbJson();
+  return j !== null && j !== lastSavedJson;
+}
+function utf8Bytes(s) {
+  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(s).length;
+  return unescape(encodeURIComponent(s)).length;
+}
+function scheduleSaveRetry(ms) {
+  clearTimeout(serverSaveRetryTimer);
+  serverSaveRetryTimer = setTimeout(() => { serverSaveRetryTimer = null; doServerSave(DB.current, true); }, ms);
+}
+const SAVE_RETRY_DELAYS = [2000, 5000, 10000, 20000, 30000];
+
+/* ===== (2026-11-29) 저장 상태 표시 =====
+   auth.js의 상태 문구는 예전부터 #serverStatus에 쓰고 있었지만 index.html에 그 요소가 없어 아무것도 보이지 않았다.
+   상단의 "저장됨"(#saveStatus)은 브라우저 저장 기준이라, 서버 저장이 계속 실패해도 "저장됨"으로 보였다.
+   이제 로그인 중에는 #saveStatus가 서버 기준으로 바뀌고, 서버에 못 올라간 글이 있으면 화면 아래 빨간 막대(#syncBanner)가
+   해결될 때까지 떠 있다. state: loading | saving | retry | saved | error | blocked | toolarge */
+let syncUiState = "";
+function setSyncUI(state, msg) {
+  syncUiState = state;
+  const el = document.getElementById("saveStatus");
+  if (el) {
+    const label = { loading: "불러오는 중…", saving: "저장 중…", retry: "다시 저장하는 중…", saved: "저장됨",
+      error: "서버 저장 안 됨", blocked: "서버 저장 안 됨", toolarge: "서버 저장 안 됨" }[state] || "저장됨";
+    el.textContent = label;
+    const bad = state === "error" || state === "blocked" || state === "toolarge";
+    el.classList.toggle("save-status-bad", bad);
+    el.classList.toggle("save-status-busy", state === "saving" || state === "retry" || state === "loading");
+    el.style.opacity = 1;
+    if (state === "saved") setTimeout(() => { if (syncUiState === "saved") el.style.opacity = .4; }, 1000);
+  }
+  const bn = document.getElementById("syncBanner");
+  if (bn) {
+    const show = state === "error" || state === "blocked" || state === "toolarge";
+    bn.hidden = !show;
+    const m = document.getElementById("syncBannerMsg");
+    if (m && show) m.textContent = msg || "쓴 글이 서버에 저장되지 않았습니다. 인터넷 연결을 확인해 주세요. 자동으로 다시 시도하고 있습니다.";
+  }
+}
+function syncBannerRetry() {
+  if (!getToken()) return;
+  if (!serverDataLoaded) { serverLoadRetries = 0; loadFromServer(); return; }
+  serverSaveFailStreak = 0;
+  clearTimeout(serverSaveRetryTimer); serverSaveRetryTimer = null;
+  tooLargeBytes = 0;
+  lastSavedJson = null;
+  setSyncUI("saving");
+  doServerSave(DB.current, true);
 }
 
 /* (2026-11-18) 저장 요청은 한 번에 하나만 — 보내는 중에 또 저장하면 끝난 뒤 최신 내용으로 한 번 더 보낸다 */
@@ -769,7 +854,17 @@ async function doServerSave(pid, isRetry, keepalive) {
     /* 2026-09-15: 이 경로에서만 showSaveToast를 부르지 않아 화면 위 "저장 중…" 배너가 영영 사라지지
        않았다. save()는 이미 "saving"을 띄운 뒤라, 보낼 내용이 없으면 여기서 닫아줘야 한다. */
     if (typeof showSaveToast === "function") showSaveToast("saved");
+    setSyncUI("saved");
     return;
+  }
+  /* (2026-11-29) 학생 한 명의 데이터 전체가 D1 한 줄 제한(2MB)을 넘으면 서버가 저장하지 못한다(예전에는 500 오류로 매번 실패,
+     화면에는 그대로 "저장됨"). 보내기 전에 크기를 재서 분명히 알려 준다. 데이터는 이 브라우저에 그대로 남는다. */
+  const bytes = payload.length * 3 > SERVER_WARN_BYTES ? utf8Bytes(payload) : payload.length;
+  if (bytes > SERVER_MAX_BYTES) { reportTooLarge(pid, bytes); return; }
+  if (bytes > SERVER_WARN_BYTES && !sizeWarned) {
+    sizeWarned = true;
+    alert(`작품 데이터가 ${(bytes / 1e6).toFixed(1)}MB로 서버 저장 한도(2MB)에 가까워졌습니다.\n\n` +
+      "한도를 넘으면 그 뒤로 쓴 글이 서버에 저장되지 않습니다. 쓰지 않는 작품·사본이나 캐릭터 사진을 정리해 주세요.");
   }
   serverSaveInFlight = true;
   const sentRev = serverRev;
@@ -803,8 +898,7 @@ async function doServerSave(pid, isRetry, keepalive) {
     if (serverConflictStreak <= 3) { serverSaveQueued = false; doServerSave(DB.current, true); return; }
     // 계속 충돌하면(여러 창에서 동시에 쓰는 중) 잠시 쉬었다가 다시 시도한다
     serverConflictStreak = 0;
-    clearTimeout(serverSaveRetryTimer);
-    serverSaveRetryTimer = setTimeout(() => doServerSave(DB.current, true), 3000);
+    scheduleSaveRetry(3000);
     return;
   }
   if (res.status === 409 && res.body && res.body.conflict && !res.body.outdatedClient && Number.isInteger(res.body.rev)) {
@@ -814,41 +908,72 @@ async function doServerSave(pid, isRetry, keepalive) {
     if (++serverConflictStreak <= 3) { doServerSave(DB.current, true); return; }
     serverConflictStreak = 0;
   }
-
-  /* (2026-09-08) 일시적인 통신 오류로 저장이 실패하면 2초 뒤 한 번 자동 재시도한다.
-     재시도까지 실패했을 때만 "저장 실패"로 표시한다. (2026-11-18) 재시도 때는 그 시점의 최신 내용을 보낸다. */
-  if (!res.ok && !isRetry) {
-    if (st) st.innerHTML = CLOUD_ICON + " 저장 재시도 중…";
-    clearTimeout(serverSaveRetryTimer);
-    serverSaveRetryTimer = setTimeout(() => doServerSave(DB.current, true), 2000);
+  if (res.status === 413 || (res.body && res.body.tooLarge)) {
+    reportTooLarge(pid, (res.body && res.body.bytes) || bytes);
     return;
   }
-  if (res.ok) {
-    serverConflictStreak = 0;
-    lastSavedJson = payload;
-    setSyncBase(snap.base, Number(res.body && res.body.rev) || 0);
-    lsSaveMine(); // 바뀐 기준을 이 브라우저의 데이터와 한 값으로 다시 저장(2026-11-24)
+
+  /* (2026-09-08) 일시적인 통신 오류로 저장이 실패하면 자동 재시도한다.
+     (2026-11-29) 예전에는 딱 한 번만 다시 시도하고 그만둬서, 학생이 더 입력하지 않으면 그 글은 영영 서버에 안 올라갔다.
+     이제 성공할 때까지 간격을 늘려 가며(2초→5초→10초→20초→30초) 계속 시도한다. 재시도 때는 그 시점의 최신 내용을 보낸다.
+     첫 실패는 "다시 저장하는 중", 두 번째부터 "서버 저장 안 됨"(빨간 막대)으로 알린다. */
+  if (!res.ok) {
+    serverSaveFailStreak++;
+    serverSaveQueued = false; // 재시도가 최신 내용을 보내므로 따로 쌓아 둘 필요 없음
+    scheduleSaveRetry(SAVE_RETRY_DELAYS[Math.min(serverSaveFailStreak - 1, SAVE_RETRY_DELAYS.length - 1)]);
+    if (serverSaveFailStreak === 1) {
+      if (st) st.innerHTML = CLOUD_ICON + " 저장 재시도 중…";
+      setSyncUI("retry");
+      return;
+    }
+    if (st) st.innerHTML = CLOUD_ICON + " 서버 저장 실패";
+    if (typeof projSaveState === "object") projSaveState[pid] = "error";
+    if (typeof updateTabDot === "function") updateTabDot(pid);
+    if (typeof showSaveToast === "function") showSaveToast("error");
+    setSyncUI("error", res.status === 0
+      ? "인터넷 연결이 끊겨 쓴 글이 서버에 저장되지 않았습니다. 창을 닫지 마세요 — 연결되면 자동으로 저장됩니다."
+      : "서버에 저장하지 못했습니다(오류 " + res.status + "). 창을 닫지 마세요 — 자동으로 다시 시도하고 있습니다.");
+    return;
   }
-  if (st) st.innerHTML = CLOUD_ICON + (res.ok ? " 서버에 저장됨" : " 서버 저장 실패");
-  if (typeof projSaveState === "object") projSaveState[pid] = res.ok ? "saved" : "error";
+  serverConflictStreak = 0;
+  serverSaveFailStreak = 0;
+  tooLargeBytes = 0;
+  lastSavedJson = payload;
+  setSyncBase(snap.base, Number(res.body && res.body.rev) || 0);
+  lsSaveMine(); // 바뀐 기준을 이 브라우저의 데이터와 한 값으로 다시 저장(2026-11-24)
+  if (st) st.innerHTML = CLOUD_ICON + " 서버에 저장됨";
+  if (typeof projSaveState === "object") projSaveState[pid] = "saved";
   if (typeof updateTabDot === "function") updateTabDot(pid);
-  if (typeof showSaveToast === "function") showSaveToast(res.ok ? "saved" : "error");
-  if (serverSaveQueued) { serverSaveQueued = false; doServerSave(DB.current); }
+  if (typeof showSaveToast === "function") showSaveToast("saved");
+  if (serverSaveQueued) { serverSaveQueued = false; setSyncUI("saving"); doServerSave(DB.current); }
+  else setSyncUI(hasUnsentChanges() ? "saving" : "saved");
+}
+function reportTooLarge(pid, bytes) {
+  tooLargeBytes = bytes || 1;
+  clearTimeout(serverSaveRetryTimer); serverSaveRetryTimer = null; // 크기 문제는 다시 보내도 같은 결과 — 다음 수정 때 다시 확인
+  if (typeof projSaveState === "object") projSaveState[pid] = "error";
+  if (typeof updateTabDot === "function") updateTabDot(pid);
+  if (typeof showSaveToast === "function") showSaveToast("error");
+  setSyncUI("toolarge", `작품 데이터가 ${(tooLargeBytes / 1e6).toFixed(1)}MB로 서버 저장 한도(2MB)를 넘어 서버에 저장되지 않습니다. ` +
+    "쓴 글은 이 브라우저에만 남아 있습니다. 쓰지 않는 작품·사본이나 캐릭터 사진을 지우면 다시 저장됩니다.");
+}
+function firePendingServerSave() {
+  clearTimeout(saveToServerTimer); saveToServerTimer = null;
+  clearTimeout(serverSaveMaxTimer); serverSaveMaxTimer = null;
+  doServerSave(DB.current);
 }
 function saveToServer() {
   if (!serverSaveReady()) return; // 서버에서 아직 못 불러왔으면 덮어쓰지 않는다(2026-09-08)
-  const pid = DB.current;
   clearTimeout(saveToServerTimer);
   // (2026-09-03) 타이머가 실제로 발동해 저장을 시작하는 순간 saveToServerTimer를 null로 되돌려서,
   // flushPendingServerSave()가 "지금 대기 중인 저장이 있는지"를 정확히 판단할 수 있게 한다.
-  saveToServerTimer = setTimeout(() => { saveToServerTimer = null; doServerSave(pid); }, SAVE_DEBOUNCE_MS);
+  saveToServerTimer = setTimeout(firePendingServerSave, SAVE_DEBOUNCE_MS);
+  if (!serverSaveMaxTimer) serverSaveMaxTimer = setTimeout(firePendingServerSave, SAVE_MAX_WAIT_MS);
 }
 /* Ctrl+S 등 즉시저장 — 디바운스를 건너뛰고 바로 서버에 저장 */
 function forceSaveToServer() {
   if (!serverSaveReady()) return; // 위와 같은 이유(2026-09-08)
-  clearTimeout(saveToServerTimer);
-  saveToServerTimer = null;
-  doServerSave(DB.current);
+  firePendingServerSave();
 }
 
 /* 2026-09-03: 디바운스 중이던 서버 저장이 창을 닫거나 다른 화면으로 넘어가면서 그대로 취소돼
@@ -856,24 +981,31 @@ function forceSaveToServer() {
    경우를 잡아내고, pagehide는 실제로 탭이 닫히는 순간의 보조 안전장치다. pagehide 시점엔 일반 fetch가
    취소될 수 있어 keepalive:true를 준다(대략 64KB까지 보장 — 아주 큰 작품은 못 실릴 수 있음, 알려진 한계).
    (2026-11-18) keepalive 요청은 결과를 확인할 수 없으므로 lastSavedJson을 미리 바꾸지 않는다
-   (예전에는 실패해도 "올라간 것"으로 기억해, 페이지가 되살아났을 때 다음 저장이 생략될 수 있었다). */
+   (예전에는 실패해도 "올라간 것"으로 기억해, 페이지가 되살아났을 때 다음 저장이 생략될 수 있었다).
+   (2026-11-29) 타이머가 없어도(저장 실패 뒤 등) 서버에 안 올라간 글이 있으면 내보낸다. 64KB가 넘는 작품은 창을 닫는
+   순간에는 보낼 방법이 없으므로, 아래 beforeunload에서 "저장되지 않은 내용이 있다"고 한 번 물어 저장할 시간을 번다. */
 function flushPendingServerSave(useKeepalive) {
   if (!serverSaveReady() || serverRev === null) return;
-  if (saveToServerTimer == null) return;
-  clearTimeout(saveToServerTimer);
-  saveToServerTimer = null;
+  const pending = saveToServerTimer != null || serverSaveMaxTimer != null || serverSaveRetryTimer != null;
+  clearTimeout(saveToServerTimer); saveToServerTimer = null;
+  clearTimeout(serverSaveMaxTimer); serverSaveMaxTimer = null;
   if (useKeepalive) {
     const payload = dbJson();
     if (payload === null || payload === lastSavedJson) return; // 내용이 그대로면 보내지 않는다(2026-09-15)
+    const body = '{"baseRev":' + serverRev + ',"data":' + payload + '}';
+    if (utf8Bytes(body) >= 60000) return; // keepalive 한도(약 64KB)를 넘으면 브라우저가 거절한다
     try {
       fetch("/api/data", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + getToken() },
-        body: '{"baseRev":' + serverRev + ',"data":' + payload + '}',
+        body,
         keepalive: true,
       }).catch(() => {});
     } catch (e) {}
   } else {
+    if (!pending && !hasUnsentChanges()) return;
+    if (tooLargeBytes) return;
+    clearTimeout(serverSaveRetryTimer); serverSaveRetryTimer = null;
     doServerSave(DB.current, false, true);
   }
 }
@@ -897,6 +1029,54 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("focus", () => checkServerFreshness());
 window.addEventListener("pagehide", () => flushPendingServerSave(true));
+/* (2026-11-29) 서버에 안 올라간 글이 있는 채로 창을 닫거나 새로고침하려 하면 브라우저가 한 번 묻게 한다.
+   묻는 동안 저장을 바로 내보내므로, 학생이 [취소]를 누르거나 잠깐만 머뭇거려도 대부분 저장된다. */
+window.addEventListener("beforeunload", (e) => {
+  if (!hasUnsentChanges()) return;
+  if (serverSaveReady() && serverRev !== null && !serverSaveInFlight && !tooLargeBytes) {
+    clearTimeout(serverSaveRetryTimer); serverSaveRetryTimer = null;
+    firePendingServerSave();
+  }
+  e.preventDefault();
+  e.returnValue = "";
+});
+/* 인터넷이 다시 연결되면 기다리지 않고 바로 저장 */
+window.addEventListener("online", () => {
+  if (!getToken()) return;
+  if (!serverDataLoaded) { serverLoadRetries = 0; loadFromServer(); return; }
+  if (hasUnsentChanges() && !serverSaveInFlight && !tooLargeBytes) {
+    clearTimeout(serverSaveRetryTimer); serverSaveRetryTimer = null;
+    doServerSave(DB.current, true);
+  }
+});
+
+/* (2026-11-29) 로그아웃 전에 서버에 안 올라간 글을 먼저 올린다 — 예전에는 쓰고 곧바로 [로그아웃]하면
+   2.5초 대기 중이던 저장이 그대로 버려져, 다른 PC에서 로그인하면 마지막에 쓴 글이 없었다(재현 확인).
+   최대 8초 기다리고, 그래도 못 올렸으면 그대로 로그아웃할지 묻는다. 로그아웃해도 글은 이 브라우저에 남는다. */
+async function flushBeforeSignOut() {
+  if (!getToken()) return true;
+  if (hasUnsentChanges() && serverSaveReady() && serverRev !== null && !tooLargeBytes) {
+    setSyncUI("saving");
+    clearTimeout(serverSaveRetryTimer); serverSaveRetryTimer = null;
+    firePendingServerSave();
+    const until = Date.now() + 8000;
+    let lastKick = Date.now();
+    while (Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 200));
+      if (!getToken()) return false; // 그사이 로그인이 만료돼 이미 로그아웃됨
+      if (serverSaveInFlight || saveToServerTimer) continue;
+      if (!hasUnsentChanges()) return true;
+      if (Date.now() - lastKick > 2000) {
+        lastKick = Date.now();
+        clearTimeout(serverSaveRetryTimer); serverSaveRetryTimer = null;
+        doServerSave(DB.current, true);
+      }
+    }
+  }
+  if (!hasUnsentChanges()) return true;
+  return confirm("아직 서버에 저장되지 않은 글이 있습니다.\n\n지금 로그아웃하면 다른 컴퓨터에서는 그 글이 보이지 않습니다.\n" +
+    "(글은 이 브라우저에 남아 있어, 이 컴퓨터에서 다시 로그인하면 서버에 올라갑니다.)\n\n그래도 로그아웃할까요?");
+}
 
 /* ===== 폼 바인딩 ===== */
 function bindAuthForms() {
@@ -980,7 +1160,13 @@ function bindAuthForms() {
   const pwMenuBtn = document.getElementById("menuPwBtn");
   if (pwMenuBtn) pwMenuBtn.onclick = openPasswordChange;
   const logoutBtn = document.getElementById("menuLogoutBtn");
-  if (logoutBtn) logoutBtn.onclick = signOut;
+  /* (2026-11-29) 서버에 안 올라간 글을 먼저 올린 뒤 로그아웃(flushBeforeSignOut) */
+  if (logoutBtn) logoutBtn.onclick = async () => {
+    toggleUserMenu(true);
+    if (await flushBeforeSignOut()) signOut();
+  };
+  const syncBtn = document.getElementById("syncBannerBtn");
+  if (syncBtn) syncBtn.onclick = syncBannerRetry;
 
   const resetForm = document.getElementById("resetPanel");
   if (resetForm) resetForm.onsubmit = async (e) => {
