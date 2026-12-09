@@ -11079,6 +11079,32 @@ function bindMaterialChips(root, list){
 function linkifyEscaped(html){
   return html.replace(/(https?:\/\/[^\s<]+)/g, u=>`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
 }
+/* 2026-12-09: 공지 본문 이미지 — 본문에 [이미지:KEY] 줄로 들어가고(KEY는 /api/storyboard-image에 올린 R2 key),
+   보여줄 때 그 자리에 그림을 그린다. 누르면 크게 보기 창이 열린다. */
+const NOTICE_IMG_RE=/\[이미지:(\d+\/[0-9a-f-]{36}\.(?:jpg|png))\]/g;
+function noticeBodyHtml(body){
+  return linkifyEscaped(esc(body)).replace(NOTICE_IMG_RE,
+    (m,k)=>`<img class="notice-img" src="${sbImgUrl(k)}" data-key="${esc(k)}" alt="공지 이미지" loading="lazy">`);
+}
+function bindNoticeImages(root){
+  root.querySelectorAll(".notice-img").forEach(i=>{ i.onclick=()=>openStoryboardImageViewer("공지 이미지", i.dataset.key); });
+}
+/* 고른(또는 붙여넣은) 그림을 줄여서(최대 1400px · 700KB JPEG) 올리고 key 목록을 돌려준다 */
+async function uploadNoticeImages(files){
+  const keys=[];
+  for(const f of files){
+    if(!f || !/^image\//.test(f.type)) continue;
+    const url=URL.createObjectURL(f);
+    try{
+      const img=await new Promise((res,rej)=>{ const im=new Image(); im.onload=()=>res(im); im.onerror=rej; im.src=url; });
+      const blob=await new Promise(res=>compressImageToLimit(img, 700*1024, res));
+      const key=blob ? await uploadStoryboardBlob(blob) : null;
+      if(key) keys.push(key); else alert(`'${f.name||"이미지"}'를 올리지 못했습니다.`);
+    }catch(e){ alert(`'${f.name||"이미지"}'는 열 수 없는 이미지입니다.`); }
+    finally{ URL.revokeObjectURL(url); }
+  }
+  return keys;
+}
 function classLabel(cl){ return cl.name+(cl.section?` (${cl.section})`:""); }
 
 /* ----- 교수 [자료실] ----- */
@@ -11187,7 +11213,7 @@ function noticeCardsHtml(notices, opt){
         <span class="hint notice-date">${fmtDateTime(n.created_at)}${n.updated_at>n.created_at+60?" · 수정됨":""}</span>
       </div>
       ${assignHtml}
-      ${n.body?`<div class="notice-body">${linkifyEscaped(esc(n.body))}</div>`:""}
+      ${n.body?`<div class="notice-body">${noticeBodyHtml(n.body)}</div>`:""}
       ${n.materials.length?`<div class="notice-files">${n.materials.map(materialChipHtml).join("")}</div>`:""}
       ${prof?`<div class="notice-foot">
         <span class="hint">읽은 학생 ${n.readCount||0}/${opt.studentCount||0}명${(n.classes||[]).length>1?` · 공개 수업 ${n.classes.map(c=>`<span class="material-class-tag">${esc(classLabel(c))}</span>`).join("")}`:""}</span>
@@ -11221,6 +11247,7 @@ async function renderClassNoticesTab(container, classId){
     + (d.materials.length ? `<div class="notice-files">${d.materials.map(materialChipHtml).join("")}</div>`
       : `<p class="hint">[자료실]에서 자료의 [공유 수업]에 이 수업을 체크하면 여기와 학생 화면에 보입니다.</p>`);
   bindMaterialChips(wrap, [...d.materials, ...d.notices.flatMap(n=>n.materials)]);
+  bindNoticeImages(wrap);
   wrap.querySelectorAll(".notice-card").forEach(card=>{
     const n=d.notices.find(x=>x.id===Number(card.dataset.id)); if(!n) return;
     card.querySelector(".notice-edit").onclick=()=>openNoticeModal(classId, n, reload);
@@ -11261,14 +11288,55 @@ async function openNoticeModal(classId, notice, onSaved){
       <div id="noticeAssignList"></div>
     </div>
     <label>제목</label><input type="text" id="noticeTitle" maxlength="200" value="${esc(n.title)}">
-    <label>내용</label><textarea id="noticeBody" rows="8" placeholder="공지 내용 (인터넷 주소는 자동으로 링크가 됩니다)"></textarea>
+    <label>내용</label><textarea id="noticeBody" rows="8" placeholder="공지 내용 (인터넷 주소는 자동으로 링크가 됩니다. 그림은 [이미지 넣기]나 붙여넣기(Ctrl+V)로 넣을 수 있습니다)"></textarea>
+    <div class="notice-img-bar">
+      <button type="button" class="btn ghost sm" id="noticeImgBtn">${ICONS.upload} 이미지 넣기</button>
+      <span class="hint">글자 커서가 있는 자리에 [이미지:…] 줄로 들어가고, 공지에서는 그 자리에 그림이 보입니다. 그 줄을 지우면 그림도 빠집니다.</span>
+    </div>
+    <div id="noticeImgPreview" class="notice-img-preview"></div>
     <label>첨부 자료 <span class="hint">(자료실의 자료 중에서 고르거나 새로 올립니다)</span></label>
     <div id="noticeMatList" class="class-add-list notice-mat-list"><p class="hint">불러오는 중…</p></div>
     <button type="button" class="btn ghost sm" id="noticeMatUpload" style="margin-top:6px">${ICONS.upload} 새 파일 올리기</button>
     <button class="btn" id="noticeSaveBtn" style="margin-top:14px;width:100%">${notice?"저장":"올리기"}</button>`);
-  box.querySelector("#noticeBody").value=n.body||"";
+  const bodyEl=box.querySelector("#noticeBody");
+  bodyEl.value=n.body||"";
   overlay.appendChild(box); document.body.appendChild(overlay);
   box.querySelector("#noticeTitle").focus();
+
+  /* 2026-12-09: 본문 이미지 — 올린 그림은 커서 자리에 [이미지:KEY] 줄로 넣고, 아래에 미리보기를 보여준다 */
+  const imgPrev=box.querySelector("#noticeImgPreview");
+  const drawImgPrev=()=>{
+    const keys=[...bodyEl.value.matchAll(NOTICE_IMG_RE)].map(m=>m[1]);
+    imgPrev.innerHTML=keys.map(k=>`<img class="notice-img" src="${sbImgUrl(k)}" data-key="${esc(k)}" alt="공지 이미지">`).join("");
+    bindNoticeImages(imgPrev);
+  };
+  bodyEl.addEventListener("input", drawImgPrev);
+  drawImgPrev();
+  const imgBtn=box.querySelector("#noticeImgBtn");
+  const insertImages=async files=>{
+    if(imgBtn.disabled || !files.length) return;
+    const label=imgBtn.innerHTML;
+    imgBtn.disabled=true; imgBtn.textContent="이미지 올리는 중…";
+    const keys=await uploadNoticeImages(files);
+    imgBtn.disabled=false; imgBtn.innerHTML=label;
+    if(!keys.length) return;
+    const v=bodyEl.value, s=bodyEl.selectionStart ?? v.length, e=bodyEl.selectionEnd ?? v.length;
+    const before=v.slice(0,s), after=v.slice(e);
+    const ins=(before && !before.endsWith("\n")?"\n":"")+keys.map(k=>`[이미지:${k}]`).join("\n")+(after.startsWith("\n")?"":"\n");
+    bodyEl.value=before+ins+after;
+    bodyEl.focus(); bodyEl.selectionStart=bodyEl.selectionEnd=(before+ins).length;
+    drawImgPrev();
+  };
+  imgBtn.onclick=async ()=>{
+    const inp=document.createElement("input"); inp.type="file"; inp.accept="image/*"; inp.multiple=true;
+    inp.onchange=()=>insertImages([...inp.files]);
+    inp.click();
+  };
+  bodyEl.addEventListener("paste", ev=>{
+    const files=[...((ev.clipboardData && ev.clipboardData.files)||[])].filter(f=>/^image\//.test(f.type));
+    if(!files.length) return;
+    ev.preventDefault(); insertImages(files);
+  });
 
   const assignRow=box.querySelector("#noticeAssignRow");
   const kindVal=()=>box.querySelector('input[name="noticeKind"]:checked').value;
@@ -11421,6 +11489,7 @@ async function loadClassBoard(c){
     + `<h3 class="board-sub">${ICONS.file} 수업 자료</h3>`
     + (d.materials.length ? `<div class="notice-files">${d.materials.map(materialChipHtml).join("")}</div>` : `<p class="hint">교수님이 공유한 자료가 아직 없습니다.</p>`);
   bindMaterialChips(body, [...d.materials, ...d.notices.flatMap(n=>n.materials)]);
+  bindNoticeImages(body);
   body.querySelectorAll(".notice-go").forEach(b=>{
     b.onclick=()=>{ const t=b.dataset.type; forceTab(t==="file"?"fileAssign":t); render(); };
   });
