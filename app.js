@@ -11590,7 +11590,7 @@ async function renderProfAssignList(classId){
         <button type="button" class="assign-folder-del" data-id="${a.id}" title="과제 삭제">${ICONS.trash}</button>
       </div>
     </div>
-    <div class="hint">${a.type?(esc(TYPE_LABEL[a.type]||a.type)+" 과제 · "):""}${a.max_score!=null?("배점 "+a.max_score+"점 · "):""}${a.due_at?("제출기한 "+fmtDue(a.due_at)):"제출기한 없음"} · 제출 ${a.submission_count}건 ${gradedCountHtml(a)} · ${a.open?(isAssignPastDue(a)?"기한 지남(제출 불가)":"제출 가능"):"마감됨"}</div>
+    <div class="hint">${a.type?(esc(TYPE_LABEL[a.type]||a.type)+" 과제 · "):""}${a.max_score!=null?("배점 "+a.max_score+"점 · "):""}${a.due_at?("제출기한 "+fmtDue(a.due_at)):"제출기한 없음"} · 제출 ${subCount(a)}건 ${gradedCountHtml(a)} · ${a.open?(isAssignPastDue(a)?"기한 지남(제출 불가)":"제출 가능"):"마감됨"}</div>
   </div>`).join("");
   if(profAssignSig===listHtml) return;   // 바뀐 게 없으면 그대로 둔다
   profAssignSig=listHtml;
@@ -11641,6 +11641,8 @@ async function renderProfAssignList(classId){
    과제 폴더 자체는 예전과 똑같이 수업마다 하나씩이라 제출함·마감·설정 변경은 분반별로 독립. */
 /* 2026-12-12: 과제함 목록의 채점 현황 "채점 n/총" — professor-assignments가 내려주는 entry_count(제출함 줄 수: 학생+종류마다 1건,
    재제출 차수는 묶음)와 graded_count(그중 최근 차수에 점수가 있는 줄). 값이 없으면(예전 서버) 표시하지 않는다. */
+/* "제출 N건"도 같은 학생 기준(entry_count — 재제출 차수는 한 건). 예전 서버면 차수까지 센 submission_count */
+const subCount=a=>a.entry_count!=null?a.entry_count:(a.submission_count||0);
 function gradedCountHtml(a){
   if(a.entry_count==null || a.graded_count==null || !a.entry_count) return "";
   const done=a.graded_count>=a.entry_count;
@@ -11846,7 +11848,7 @@ async function loadProfAssignHub(c){
       <td class="hub-chk"><input type="checkbox" class="hub-sel" value="${a.id}"${hubSelected.has(a.id)?" checked":""} aria-label="${esc(labelOf(a))} 선택"></td>
       <td class="hub-cls">${esc(labelOf(a))}</td>
       <td class="hub-due">${a.due_at?esc(fmtDue(a.due_at)):`<span class="hint">기한 없음</span>`}</td>
-      <td class="hub-cnt">${a.submission_count||0}건 ${gradedCountHtml(a)}</td>
+      <td class="hub-cnt">${subCount(a)}건 ${gradedCountHtml(a)}</td>
       <td class="hub-st">${stateHtml(a)}</td>
       <td class="hub-act"><button type="button" class="btn ghost sm hub-due-btn" data-due="${a.id}" title="${esc(labelOf(a))} 마감일·시간 설정">${ICONS.edit} 기한</button></td>
     </tr>`;
@@ -12092,7 +12094,7 @@ function openHubGroupEditModal(g, classes, onSaved){
      <input type="number" id="hubEditMax" min="0" step="0.5" value="${src.max_score!=null?src.max_score:""}">
      <label>적용할 분반 <span class="hint">(체크한 분반의 과제 폴더만 바뀝니다 — 제출기한·마감·제출물은 그대로)</span></label>
      <div id="hubEditClasses" class="notice-class-list">${g.map(a=>
-       `<label class="notice-class-chk"><input type="checkbox" value="${a.id}" checked> ${esc(labelOf(a))} <span class="hint">(제출 ${a.submission_count||0}건)</span></label>`).join("")}</div>
+       `<label class="notice-class-chk"><input type="checkbox" value="${a.id}" checked> ${esc(labelOf(a))} <span class="hint">(제출 ${subCount(a)}건)</span></label>`).join("")}</div>
      <p class="hint" style="margin:4px 0 0">일부 분반만 바꾸면, 과제명·종류가 달라진 폴더는 목록에서 다른 과제로 나뉘어 보입니다.</p>
      <button class="btn" id="hubEditSave" style="margin-top:14px;width:100%">변경 내용 저장</button>`);
   overlay.appendChild(box); document.body.appendChild(overlay);
@@ -12823,7 +12825,7 @@ async function openClassImageExportModal(classId, btn){
     <p class="hint">콘티·파일 과제만 표시됩니다. 고른 과제가 각각 폴더로 묶여 zip 하나로 내려받아집니다.</p>
     <div style="display:flex;flex-direction:column;gap:6px;margin:10px 0;max-height:50vh;overflow:auto">
       ${list.map(a=>`<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" value="${a.id}" ${a.submission_count>0?"checked":"disabled"}>
-        ${esc(a.title)} <span class="hint">(${esc(TYPE_LABEL[a.type]||a.type)} · 제출 ${a.submission_count}건)</span></label>`).join("")}
+        ${esc(a.title)} <span class="hint">(${esc(TYPE_LABEL[a.type]||a.type)} · 제출 ${subCount(a)}건)</span></label>`).join("")}
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button type="button" class="btn ghost" data-act="cancel">취소</button>
