@@ -11590,7 +11590,7 @@ async function renderProfAssignList(classId){
         <button type="button" class="assign-folder-del" data-id="${a.id}" title="과제 삭제">${ICONS.trash}</button>
       </div>
     </div>
-    <div class="hint">${a.type?(esc(TYPE_LABEL[a.type]||a.type)+" 과제 · "):""}${a.max_score!=null?("배점 "+a.max_score+"점 · "):""}${a.due_at?("제출기한 "+fmtDue(a.due_at)):"제출기한 없음"} · 제출 ${a.submission_count}건 · ${a.open?(isAssignPastDue(a)?"기한 지남(제출 불가)":"제출 가능"):"마감됨"}</div>
+    <div class="hint">${a.type?(esc(TYPE_LABEL[a.type]||a.type)+" 과제 · "):""}${a.max_score!=null?("배점 "+a.max_score+"점 · "):""}${a.due_at?("제출기한 "+fmtDue(a.due_at)):"제출기한 없음"} · 제출 ${a.submission_count}건 ${gradedCountHtml(a)} · ${a.open?(isAssignPastDue(a)?"기한 지남(제출 불가)":"제출 가능"):"마감됨"}</div>
   </div>`).join("");
   if(profAssignSig===listHtml) return;   // 바뀐 게 없으면 그대로 둔다
   profAssignSig=listHtml;
@@ -11639,6 +11639,13 @@ async function renderProfAssignList(classId){
    - 폴더가 있는 분반 칸: 클릭하면 그 분반의 제출함(이 탭 안에서 열리고, [과제 목록으로]로 이 화면에 돌아온다)
    - 폴더가 없는 분반 칸: 클릭하면 같은 과제명·종류·배점·제출기한으로 그 분반에 "따로" 새 폴더를 만든다(합치지 않음)
    과제 폴더 자체는 예전과 똑같이 수업마다 하나씩이라 제출함·마감·설정 변경은 분반별로 독립. */
+/* 2026-12-12: 과제함 목록의 채점 현황 "채점 n/총" — professor-assignments가 내려주는 entry_count(제출함 줄 수: 학생+종류마다 1건,
+   재제출 차수는 묶음)와 graded_count(그중 최근 차수에 점수가 있는 줄). 값이 없으면(예전 서버) 표시하지 않는다. */
+function gradedCountHtml(a){
+  if(a.entry_count==null || a.graded_count==null || !a.entry_count) return "";
+  const done=a.graded_count>=a.entry_count;
+  return `<span class="grade-cnt${done?" done":""}" title="제출함에 있는 ${a.entry_count}건 중 ${a.graded_count}건에 점수를 매겼습니다(재제출은 학생마다 한 건, 최근 차수 기준)">채점 ${a.graded_count}/${a.entry_count}</span>`;
+}
 const assignHubKey=a=>String(a.title||"").replace(/\s+/g," ").trim()+"\u0000"+(a.type||"");
 function rProfAssignHub(){
   if(profReviewId){ rProfSubmissionReview(profReviewId, profReviewVersion); return; }
@@ -11839,7 +11846,7 @@ async function loadProfAssignHub(c){
       <td class="hub-chk"><input type="checkbox" class="hub-sel" value="${a.id}"${hubSelected.has(a.id)?" checked":""} aria-label="${esc(labelOf(a))} 선택"></td>
       <td class="hub-cls">${esc(labelOf(a))}</td>
       <td class="hub-due">${a.due_at?esc(fmtDue(a.due_at)):`<span class="hint">기한 없음</span>`}</td>
-      <td class="hub-cnt">${a.submission_count||0}건</td>
+      <td class="hub-cnt">${a.submission_count||0}건 ${gradedCountHtml(a)}</td>
       <td class="hub-st">${stateHtml(a)}</td>
       <td class="hub-act"><button type="button" class="btn ghost sm hub-due-btn" data-due="${a.id}" title="${esc(labelOf(a))} 마감일·시간 설정">${ICONS.edit} 기한</button></td>
     </tr>`;

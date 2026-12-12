@@ -2094,3 +2094,7 @@ mark.memo-hl .dh{background:transparent}
 .hub-sub-state .icon{width:12px;height:12px}
 .assign-type-badge.hub-late{background:#fdecea;color:#b3261e}
 @media (max-width:600px){.hub-filter{max-width:none;margin-left:0}.hub-cells{grid-template-columns:1fr 1fr}.hub-stu-body{padding-left:12px}.hub-stu-sum{margin-left:0 !important}}
+
+/* 2026-12-12: 과제함 목록 채점 현황 "채점 n/총" */
+.grade-cnt{display:inline-block;margin-left:4px;padding:0 7px;border-radius:10px;font-size:12px;border:1px solid #c98a1a;color:#b07610;white-space:nowrap}
+.grade-cnt.done{border-color:#3a9a5b;color:#2e8a4e}

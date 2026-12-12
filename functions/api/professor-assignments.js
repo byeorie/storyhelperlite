@@ -41,6 +41,43 @@ export async function onRequestGet({ request, env }) {
     results = r.results || [];
   }
 
+  /* 2026-12-12: 채점 현황 — 과제함 목록에 "채점 n / 제출 과제 수"를 보여주기 위해.
+     제출함(professor-assignment GET)과 같은 기준: 학생+종류마다 한 건(재제출 차수는 묶음), 점수는 가장 최근 차수의 점수.
+     entry_count = 제출함에 보이는 줄 수, graded_count = 그중 점수가 있는 줄 수.
+     score·submit_round는 나중에 추가된 컬럼이라 없으면 단계적으로 물러서고, 그래도 안 되면 값을 넣지 않는다(화면은 예전처럼). */
+  if (results.length) {
+    const subWhere = "s.assignment_id IN (SELECT a.id FROM assignments a WHERE " + where + ")";
+    const tries = [
+      "SELECT s.id, s.assignment_id, s.student_id, s.type, s.submitted_at, s.submit_round, s.score FROM submissions s WHERE " + subWhere,
+      "SELECT s.id, s.assignment_id, s.student_id, s.type, s.submitted_at, s.score FROM submissions s WHERE " + subWhere,
+    ];
+    let subs = null;
+    for (const q of tries) {
+      try { subs = (await env.DB.prepare(q).bind(...binds).all()).results || []; break; } catch (e) {}
+    }
+    if (subs) {
+      const latest = new Map();   // assignment|student|type → 가장 최근 차수 제출물
+      const later = (x, y) => ((x.submit_round || 0) - (y.submit_round || 0)) || ((x.submitted_at || 0) - (y.submitted_at || 0)) || (x.id - y.id);
+      subs.forEach((s) => {
+        const k = s.assignment_id + "|" + s.student_id + "|" + s.type;
+        const cur = latest.get(k);
+        if (!cur || later(s, cur) > 0) latest.set(k, s);
+      });
+      const stat = new Map();
+      latest.forEach((s) => {
+        const st = stat.get(s.assignment_id) || { entry: 0, graded: 0 };
+        st.entry++;
+        if (s.score !== null && s.score !== undefined && s.score !== "") st.graded++;
+        stat.set(s.assignment_id, st);
+      });
+      results.forEach((a) => {
+        const st = stat.get(a.id) || { entry: 0, graded: 0 };
+        a.entry_count = st.entry;
+        a.graded_count = st.graded;
+      });
+    }
+  }
+
   return jsonResponse({ assignments: results });
 }
 
