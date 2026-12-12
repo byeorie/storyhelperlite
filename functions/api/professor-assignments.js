@@ -63,17 +63,22 @@ export async function onRequestGet({ request, env }) {
         const cur = latest.get(k);
         if (!cur || later(s, cur) > 0) latest.set(k, s);
       });
+      /* mismatch = 과제함 종류와 다른 종류로 낸 줄(종류 제한이 생기기 전 제출) — [제출함]에서 「과제명 (잘못 제출)」 과제함으로 모아 정리한다 */
+      const typeOf = new Map(results.map((a) => [a.id, a.type || null]));
       const stat = new Map();
       latest.forEach((s) => {
-        const st = stat.get(s.assignment_id) || { entry: 0, graded: 0 };
+        const st = stat.get(s.assignment_id) || { entry: 0, graded: 0, mismatch: 0 };
         st.entry++;
         if (s.score !== null && s.score !== undefined && s.score !== "") st.graded++;
+        const at = typeOf.get(s.assignment_id);
+        if (at && s.type !== at) st.mismatch++;
         stat.set(s.assignment_id, st);
       });
       results.forEach((a) => {
-        const st = stat.get(a.id) || { entry: 0, graded: 0 };
+        const st = stat.get(a.id) || { entry: 0, graded: 0, mismatch: 0 };
         a.entry_count = st.entry;
         a.graded_count = st.graded;
+        a.mismatch_count = st.mismatch;
       });
     }
   }

@@ -11644,9 +11644,11 @@ async function renderProfAssignList(classId){
 /* "제출 N건"도 같은 학생 기준(entry_count — 재제출 차수는 한 건). 예전 서버면 차수까지 센 submission_count */
 const subCount=a=>a.entry_count!=null?a.entry_count:(a.submission_count||0);
 function gradedCountHtml(a){
-  if(a.entry_count==null || a.graded_count==null || !a.entry_count) return "";
+  /* 2026-12-12: 과제함 종류와 다른 종류로 낸 제출물(종류 제한 전 제출)이 있으면 경고 배지 — 제출함에서 [정리하기] */
+  const mis=a.mismatch_count?`<span class="grade-cnt mismatch" title="과제 종류(${esc(TYPE_LABEL[a.type]||a.type||"")})와 다른 종류로 낸 제출물이 ${a.mismatch_count}건 있습니다. 제출함에서 [정리하기]로 「과제명 (잘못 제출)」 과제함에 모을 수 있습니다.">종류 다름 ${a.mismatch_count}</span>`:"";
+  if(a.entry_count==null || a.graded_count==null || !a.entry_count) return mis;
   const done=a.graded_count>=a.entry_count;
-  return `<span class="grade-cnt${done?" done":""}" title="제출함에 있는 ${a.entry_count}건 중 ${a.graded_count}건에 점수를 매겼습니다(재제출은 학생마다 한 건, 최근 차수 기준)">채점 ${a.graded_count}/${a.entry_count}</span>`;
+  return `<span class="grade-cnt${done?" done":""}" title="제출함에 있는 ${a.entry_count}건 중 ${a.graded_count}건에 점수를 매겼습니다(재제출은 학생마다 한 건, 최근 차수 기준)">채점 ${a.graded_count}/${a.entry_count}</span>`+mis;
 }
 const assignHubKey=a=>String(a.title||"").replace(/\s+/g," ").trim()+"\u0000"+(a.type||"");
 function rProfAssignHub(){
@@ -12268,6 +12270,7 @@ function rProfAssignmentFolder(id){
     </div>
     <h2 id="assignFolderTitle">${ICONS.book} 불러오는 중…</h2>
     <div id="assignMaxBar"></div>
+    <div id="assignMismatchBar"></div>
     <div id="assignFolderWrap"><p class="hint">불러오는 중…</p></div>`;
   app.appendChild(c);
   c.querySelector("#assignBackBtn").onclick=()=>{ profAssignFolderId=null; render(); };
@@ -12332,6 +12335,18 @@ async function loadProfAssignmentFolder(c, id){
     imgBtn.disabled=!imgSubs.length;
     imgBtn.onclick=()=>bulkDownloadAssignmentImages(assignment, imgSubs, imgBtn);
   }
+  /* 2026-12-12: 과제함 종류와 다른 종류로 낸 제출물 — 「과제명 (잘못 제출)」 과제함으로 모아 정리 */
+  const misBar=document.getElementById("assignMismatchBar");
+  const mismatched=assignment.type?submissions.filter(s=>s.type!==assignment.type):[];
+  if(misBar){
+    const misTypes=[...new Set(mismatched.map(s=>s.type_label||s.type))];
+    misBar.innerHTML=mismatched.length?`<div class="mismatch-bar">
+      <span>이 과제함은 <b>${esc(TYPE_LABEL[assignment.type]||assignment.type)}</b> 과제인데, 다른 종류(${esc(misTypes.join(", "))})로 낸 제출물이 <b>${mismatched.length}건</b> 있습니다.
+        <span class="hint">과제 종류 제한이 생기기 전에 낸 것입니다.</span></span>
+      <button type="button" class="btn sm" id="assignMismatchBtn">정리하기</button></div>`:"";
+    const mb=misBar.querySelector("#assignMismatchBtn");
+    if(mb) mb.onclick=()=>openMoveMismatchModal(assignment, mismatched, ()=>{ assignFolderSig=""; profAssignSig=""; loadProfAssignmentFolder(c, id); });
+  }
   if(!submissions.length){ wrap.innerHTML=`<p class="hint">아직 제출한 학생이 없습니다.</p>`; assignFolderSig=""; return; }
   /* 2026-09-15: 재제출 차수 — 서버가 학생(·종류)당 한 줄(최신 차수)만 내려주고, 이전 차수는
      s.rounds 목록으로 함께 온다. 예전에는 재제출할 때마다 줄이 늘어 같은 학생의 옛 제출물과
@@ -12358,7 +12373,7 @@ async function loadProfAssignmentFolder(c, id){
     return `<div class="submit-assign-row${rowState}">
       <button type="button" class="submit-assign-item" data-id="${s.id}">
         <b>${esc(s.student_name)}</b> <span class="hint">(${esc(s.student_username)})</span>
-        <span class="assign-type-badge">${esc(s.type_label)}</span>${roundNo>1?`<span class="assign-type-badge round-badge">${roundNo}차 제출</span>`:""}
+        <span class="assign-type-badge${assignment.type&&s.type!==assignment.type?" type-mismatch":""}"${assignment.type&&s.type!==assignment.type?` title="이 과제함 종류(${esc(TYPE_LABEL[assignment.type]||assignment.type)})와 다른 제출물"`:""}>${esc(s.type_label)}</span>${roundNo>1?`<span class="assign-type-badge round-badge">${roundNo}차 제출</span>`:""}
         <span class="hint">제출 ${fmtDateTime(s.submitted_at)}</span>
       </button>
       ${scoreInputHtml(s.id, s.score, assignment.max_score!=null?assignment.max_score:null)}
@@ -12385,6 +12400,20 @@ async function loadProfAssignmentFolder(c, id){
   });
 }
 
+/* ===== 종류가 다른 제출물 정리 (2026-12-12) =====
+   예: 「글쓰기」 과제함에 낸 플롯 → 같은 분반에 「원래 과제명 (잘못 제출)」 과제함을 만들어(있으면 다시 씀) 종류와 상관없이 모두 모은다
+   (professor-move-submissions). 기존 플롯 과제함으로 옮기면 플롯 과제가 여러 개일 때 섞이므로 따로 모아둔다.
+   새 과제함은 종류 미지정 · 제출 닫힘. 재제출 차수 · 첨삭 · 점수가 함께 간다. */
+async function openMoveMismatchModal(assignment, mismatched, onDone){
+  const names=[...new Map(mismatched.map(s=>[s.student_id+"|"+s.type, `· ${s.student_name||""}(${s.student_username||""}) — ${s.type_label||TYPE_LABEL[s.type]||s.type}${(s.round_count||1)>1?` ${s.round_count}개 차수`:""}`])).values()];
+  const target=String(assignment.title||"").trim()+" (잘못 제출)";
+  const list=names.length>15?names.slice(0,15).join("\n")+`\n… 외 ${names.length-15}건`:names.join("\n");
+  if(!confirm(`「${assignment.title}」(${TYPE_LABEL[assignment.type]||assignment.type})에 다른 종류로 낸 제출물 ${names.length}건을\n「${target}」 과제함으로 옮깁니다.\n\n${list}\n\n같은 분반에 이 과제함을 새로 만들고(이미 있으면 거기에) 종류와 상관없이 모읍니다.\n제출은 닫힌 상태로 만들어지고, 재제출 차수 · 첨삭 · 점수는 그대로 따라갑니다.`)) return;
+  const r=await apiFetch("professor-move-submissions", {method:"POST", body:JSON.stringify({fromAssignmentId:assignment.id})});
+  if(!r.ok || !r.body){ alert((r.body&&r.body.error)||"옮기지 못했습니다."); return; }
+  alert(`제출물 ${r.body.moved||0}건(재제출 차수 포함)을 「${r.body.targetTitle||target}」 과제함${r.body.created?"을 새로 만들어":"으로"} 옮겼습니다.`);
+  if(onDone) onDone();
+}
 /* [이전 버전] 팝업 (교수 제출함) — 2026-09-15
    한 줄에 드롭다운을 여러 개 놓으면 목록이 가로로 길어지고 좁은 화면에서 줄이 무너져서, 작은 버튼
    하나로 모으고 여기서 고르게 했다.
