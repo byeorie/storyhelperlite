@@ -11656,6 +11656,7 @@ function rProfAssignHub(){
         <select id="hubStuClass" class="hub-stu-class" title="분반(수업)으로 거르기"></select>
         <label class="hint hub-stu-only"><input type="checkbox" id="hubStuOnly"> 제출한 학생만</label>
         <button type="button" class="btn ghost sm" id="hubStuReload">${ICONS.refresh} 새로고침</button>
+        <button type="button" class="btn ghost sm hub-grade-btn" title="과목을 골라 학생×과제 점수표를 엑셀(.xlsx)로 내려받습니다">${ICONS.download} 성적 엑셀</button>
         <input type="search" id="hubStuFilter" class="hub-filter" placeholder="이름·학번 검색">
       </div>
       <div id="hubStuWrap"><p class="hint">불러오는 중…</p></div>`;
@@ -11666,6 +11667,7 @@ function rProfAssignHub(){
       과제명 오른쪽 <b>[수정]</b>은 과제명·종류·배점, <b>＋ 분반</b>은 같은 설정의 폴더를 그 분반에 <b>따로</b> 하나 만듭니다.</p>
     <div class="assign-folder-actions">
       <button class="btn" id="hubNewBtn">${ICONS.plus} 과제 등록</button>
+      <button type="button" class="btn ghost hub-grade-btn" title="과목을 골라 학생×과제 점수표를 엑셀(.xlsx)로 내려받습니다">${ICONS.download} 성적 엑셀</button>
       <input type="search" id="hubFilter" class="hub-filter" placeholder="과제명 검색">
     </div>
     <div id="hubWrap"><p class="hint">불러오는 중…</p></div>`;
@@ -11674,6 +11676,7 @@ function rProfAssignHub(){
   c.querySelectorAll(".hub-view-tabs .auth-tab").forEach(b=>{
     b.onclick=()=>{ if(b.dataset.view===profHubView) return; profHubView=b.dataset.view; try{ sessionStorage.setItem("sh_hubView", profHubView); }catch(e){} render(); };
   });
+  c.querySelectorAll(".hub-grade-btn").forEach(b=>{ b.onclick=()=>openGradeExportModal(b); });
   if(profHubView==="students"){ initProfHubStudents(c); return; }
   const reload=()=>loadProfAssignHub(c);
   c.querySelector("#hubNewBtn").onclick=()=>openAssignmentModal(null, null, reload);
@@ -12616,6 +12619,191 @@ async function exportStudentSubmissionsZip(st, folders, data, btn){
   }finally{
     btn.disabled=false; btn.innerHTML=origHtml; delete btn.dataset.busy;
   }
+}
+/* ===== 성적 엑셀 내보내기 (2026-12-12) =====
+   [과제 관리]의 [성적 엑셀] → 과목(수업명이 같은 수업들) 고르기 → 분반 고르기 → .xlsx 하나.
+   시트: 분반마다 하나(+ 분반을 2개 이상 고르면 맨 앞에 "전체" 시트). 행 = 학생(학번·이름), 열 = 과제, 맨 끝 = 합계.
+   - 과제 열은 과제 관리 허브와 같은 기준(과제명+종류)으로 묶어, 분반마다 따로 만든 같은 과제는 한 열이 된다.
+   - 칸 값: 그 학생의 그 과제 제출물 중 점수가 매겨진 가장 최근 차수의 점수. 냈는데 점수가 없으면 "미채점", 안 냈으면 0점,
+     그 분반에 그 과제 폴더가 없으면 빈칸. 합계는 SUM 수식이라 엑셀에서 점수를 고치면 같이 바뀐다.
+   - 학생: 그 분반 수강생 + 수강생 명단에는 없어도 그 분반 과제에 낸 학생. 수업 미지정 과제는 넣지 않는다.
+   라이브러리 없이 JSZip(이미 쓰는 jsdelivr CDN — CSP 허용)으로 xlsx(Office Open XML)를 직접 만든다. */
+async function openGradeExportModal(btn){
+  if(btn.dataset.busy) return;
+  const orig=btn.innerHTML; btn.disabled=true; btn.dataset.busy="1"; btn.textContent="불러오는 중…";
+  let data;
+  try{
+    const [cres, ares, sres]=await Promise.all([apiFetch("professor-classes"), apiFetch("professor-assignments"), apiFetch("professor-student-submissions")]);
+    if(!cres.ok || !ares.ok || !sres.ok || !sres.body){ alert("성적 자료를 불러오지 못했습니다."); return; }
+    data={classes:(cres.body&&cres.body.classes)||[], assigns:(ares.body&&ares.body.assignments)||[],
+      students:sres.body.students||[], memberships:sres.body.memberships||[], submissions:sres.body.submissions||[]};
+  } finally { btn.disabled=false; btn.innerHTML=orig; delete btn.dataset.busy; }
+  if(!data.classes.length){ alert("아직 수업이 없습니다."); return; }
+  /* 과목 = 수업명(앞뒤·연속 공백 무시)이 같은 수업들 */
+  const subjKey=cl=>String(cl.name||"").replace(/\s+/g," ").trim();
+  const subjects=new Map();
+  data.classes.forEach(cl=>{ const k=subjKey(cl); if(!subjects.has(k)) subjects.set(k, []); subjects.get(k).push(cl); });
+  const subjList=[...subjects.entries()].sort((x,y)=>x[0].localeCompare(y[0], "ko"));
+  subjList.forEach(([,cls])=>cls.sort((x,y)=>String(x.section||"").localeCompare(String(y.section||""), "ko", {numeric:true})||x.id-y.id));
+  const nAssign=cl=>data.assigns.filter(a=>a.class_id===cl.id).length;
+  const overlay=document.createElement("div"); overlay.className="plot-modal-overlay";
+  const box=document.createElement("div"); box.className="plot-modal";
+  box.innerHTML=`<div class="plot-picker-top"><span class="plot-picker-title">성적 엑셀 내려받기</span></div>
+    <p class="hint">과목을 고르면 행 = 학생(학번·이름), 열 = 과제, 맨 끝 = 합계인 엑셀 파일을 만듭니다. 분반마다 시트가 하나씩 생기고,
+      분반을 2개 이상 고르면 맨 앞에 <b>전체</b> 시트가 추가됩니다. 재제출한 과제는 점수가 매겨진 가장 최근 차수의 점수를 쓰고, <b>제출하지 않은 과제는 0점</b>, 냈지만 점수가 없으면 <b>미채점</b>으로 적힙니다.</p>
+    <label style="display:block;margin:10px 0 4px"><b>과목</b></label>
+    <select id="gradeSubj" style="width:100%">${subjList.map(([k],i)=>`<option value="${i}">${esc(k||"(이름 없음)")}</option>`).join("")}</select>
+    <label style="display:block;margin:12px 0 4px"><b>분반</b></label>
+    <div id="gradeSecs" style="display:flex;flex-direction:column;gap:6px;max-height:40vh;overflow:auto"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+      <button type="button" class="btn ghost" data-act="cancel">취소</button>
+      <button type="button" class="btn" data-act="ok">${ICONS.download} 내려받기</button>
+    </div>`;
+  overlay.appendChild(box); document.body.appendChild(overlay);
+  const close=()=>{ if(overlay.isConnected) document.body.removeChild(overlay); };
+  overlay.addEventListener("click", e=>{ if(e.target===overlay) close(); });
+  box.querySelector('[data-act="cancel"]').onclick=close;
+  const sel=box.querySelector("#gradeSubj"), secs=box.querySelector("#gradeSecs");
+  const drawSecs=()=>{
+    const cls=subjList[Number(sel.value)][1];
+    secs.innerHTML=cls.map(cl=>`<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" value="${cl.id}" checked>
+      ${esc(cl.section?cl.section:classLabel(cl))} <span class="hint">(과제 ${nAssign(cl)}개 · 수강생 ${data.memberships.filter(m=>m.class_id===cl.id).length}명)</span></label>`).join("");
+  };
+  sel.onchange=drawSecs; drawSecs();
+  box.querySelector('[data-act="ok"]').onclick=async ()=>{
+    const [subjName, cls]=subjList[Number(sel.value)];
+    const ids=new Set([...secs.querySelectorAll("input:checked")].map(i=>Number(i.value)));
+    const picked=cls.filter(cl=>ids.has(cl.id));
+    if(!picked.length){ alert("분반을 하나 이상 골라주세요."); return; }
+    if(!picked.some(cl=>nAssign(cl))){ alert("고른 분반에 과제가 없습니다."); return; }
+    const okBtn=box.querySelector('[data-act="ok"]'); okBtn.disabled=true; okBtn.textContent="만드는 중…";
+    try{
+      if(!window.JSZip) await loadScriptOnce("https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js");
+      const secName=cl=>cl.section?(/분반$/.test(String(cl.section).trim())?String(cl.section).trim():String(cl.section).trim()+"분반"):classLabel(cl);
+      const sheets=[];
+      if(picked.length>1) sheets.push({name:"전체", ...buildGradeSheet(picked, data, true, secName)});
+      picked.forEach(cl=>sheets.push({name:secName(cl), ...buildGradeSheet([cl], data, false, secName)}));
+      const d=new Date(), ymd=d.getFullYear()+String(d.getMonth()+1).padStart(2,"0")+String(d.getDate()).padStart(2,"0");
+      bulkSaveBlob(await gradeXlsxBlob(sheets), `${bulkSafeName(subjName||"수업")}_성적_${ymd}.xlsx`);
+      close();
+    }catch(e){
+      alert("엑셀을 만들지 못했습니다: "+((e&&e.message)||e));
+      okBtn.disabled=false; okBtn.innerHTML=`${ICONS.download} 내려받기`;
+    }
+  };
+}
+/* 시트 하나의 표 — {header:[...], rows:[[...]], keyCols} (값: 숫자 / 문자열 / null=빈칸 / {sum:true}=합계 수식) */
+function buildGradeSheet(classList, data, withSection, secName){
+  const classIds=new Set(classList.map(cl=>cl.id));
+  const assigns=data.assigns.filter(a=>classIds.has(a.class_id));
+  /* 과제 열 — 과제명+종류로 묶고, 가장 먼저 만든 폴더 순서로 */
+  const groups=new Map();
+  assigns.forEach(a=>{ const k=assignHubKey(a); if(!groups.has(k)) groups.set(k, []); groups.get(k).push(a); });
+  const cols=[...groups.values()].sort((x,y)=>Math.min(...x.map(a=>a.created_at||0))-Math.min(...y.map(a=>a.created_at||0))||x[0].id-y[0].id);
+  const colHead=g=>{
+    const a=g[0], title=String(a.title||"").replace(/\s+/g," ").trim()||"(제목 없음)";
+    const ms=[...new Set(g.map(x=>x.max_score).filter(v=>v!=null))];
+    return title+(ms.length===1?` (${ms[0]}점)`:"");
+  };
+  const keyCols=withSection?3:2;
+  const header=["학번","이름"].concat(withSection?["분반"]:[], cols.map(colHead), ["합계"]);
+  /* 제출물: 학생|과제 → 목록 */
+  const subs=new Map();
+  data.submissions.forEach(s=>{ const k=s.student_id+"|"+s.assignment_id; if(!subs.has(k)) subs.set(k, []); subs.get(k).push(s); });
+  const stuMap=new Map(data.students.map(st=>[st.id, st]));
+  const rows=[];
+  classList.forEach(cl=>{
+    const mine=assigns.filter(a=>a.class_id===cl.id), mineIds=new Set(mine.map(a=>a.id));
+    const people=new Set(data.memberships.filter(m=>m.class_id===cl.id).map(m=>m.student_id));
+    data.submissions.forEach(s=>{ if(mineIds.has(s.assignment_id)) people.add(s.student_id); });
+    const list=[...people].map(id=>stuMap.get(id)||{id, name:"(알 수 없음)", username:""})
+      .sort((x,y)=>String(x.name||"").localeCompare(String(y.name||""), "ko")||String(x.username||"").localeCompare(String(y.username||"")));
+    list.forEach(st=>{
+      const row=[String(st.username||""), String(st.name||"")];
+      if(withSection) row.push(secName(cl));
+      cols.forEach(g=>{
+        const a=g.find(x=>x.class_id===cl.id);
+        if(!a){ row.push(null); return; }
+        const ss=(subs.get(st.id+"|"+a.id)||[]).slice()
+          .sort((x,y)=>(y.submit_round||0)-(x.submit_round||0)||(y.submitted_at||0)-(x.submitted_at||0)||y.id-x.id);
+        if(!ss.length){ row.push(0); return; }   /* 미제출 = 0점 (2026-12-12 요청) */
+        const scored=ss.find(s=>s.score!=null && s.score!=="" && Number.isFinite(Number(s.score)));
+        row.push(scored?Number(scored.score):"미채점");
+      });
+      row.push({sum:true});
+      rows.push(row);
+    });
+  });
+  return {header, rows, keyCols};
+}
+/* 시트들 → .xlsx Blob (JSZip으로 Office Open XML을 직접 만든다) */
+async function gradeXlsxBlob(sheets){
+  const x=v=>String(v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  const colL=n=>{ let s=""; n++; while(n>0){ const m=(n-1)%26; s=String.fromCharCode(65+m)+s; n=Math.floor((n-1)/26); } return s; };
+  /* 시트 이름: 31자, []:*?/\ 금지, 중복 금지 */
+  const used=new Set();
+  sheets.forEach(sh=>{
+    let base=String(sh.name||"시트").replace(/[\[\]:*?\/\\]/g,"_").trim().slice(0,31)||"시트", n=base, i=2;
+    while(used.has(n.toLowerCase())){ const suf=` (${i++})`; n=base.slice(0,31-suf.length)+suf; }
+    used.add(n.toLowerCase()); sh.safeName=n;
+  });
+  /* 스타일: 0 기본 · 1 머리글 · 2 숫자 · 3 회색 글자(미채점) · 4 글자 · 5 합계 */
+  const styles=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="4"><font><sz val="11"/><name val="맑은 고딕"/><family val="2"/></font><font><b/><sz val="11"/><name val="맑은 고딕"/><family val="2"/></font><font><sz val="11"/><color rgb="FF999999"/><name val="맑은 고딕"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FF1F4E79"/><name val="맑은 고딕"/><family val="2"/></font></fonts>
+<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEDE4D6"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF5F8FC"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFCCCCCC"/></left><right style="thin"><color rgb="FFCCCCCC"/></right><top style="thin"><color rgb="FFCCCCCC"/></top><bottom style="thin"><color rgb="FFCCCCCC"/></bottom><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/><xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf></cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+  const sheetXml=sh=>{
+    const nCol=sh.header.length, last=nCol-1, lastL=colL(last), firstScore=colL(sh.keyCols), lastScore=colL(last-1);
+    const cell=(r,c,v,st)=>{
+      const ref=colL(c)+r;
+      if(v==null) return `<c r="${ref}" s="${st==null?4:st}"/>`;
+      if(typeof v==="number") return `<c r="${ref}" s="${st==null?2:st}"><v>${v}</v></c>`;
+      return `<c r="${ref}" s="${st==null?4:st}" t="inlineStr"><is><t xml:space="preserve">${x(v)}</t></is></c>`;
+    };
+    let rowsXml=`<row r="1" ht="36" customHeight="1">`+sh.header.map((h,c)=>cell(1,c,h,1)).join("")+`</row>`;
+    sh.rows.forEach((row,i)=>{
+      const r=i+2;
+      rowsXml+=`<row r="${r}">`+row.map((v,c)=>{
+        if(v&&typeof v==="object"&&v.sum){
+          const tot=row.slice(sh.keyCols,last).filter(n=>typeof n==="number").reduce((a,b)=>a+b,0);
+          return last>sh.keyCols?`<c r="${colL(c)+r}" s="5"><f>SUM(${firstScore}${r}:${lastScore}${r})</f><v>${Math.round(tot*1000)/1000}</v></c>`:cell(r,c,0,5);
+        }
+        if(c<sh.keyCols) return cell(r,c,v,4);
+        if(typeof v==="number") return cell(r,c,v,2);
+        return cell(r,c,v,v==null?2:3);
+      }).join("")+`</row>`;
+    });
+    const widths=sh.header.map((h,c)=>{
+      if(c===0) return 14; if(c===1) return 10; if(c<sh.keyCols) return 10;
+      if(c===last) return 9;
+      return Math.max(9, Math.min(24, [...String(h)].reduce((n,ch)=>n+(ch.charCodeAt(0)>255?2:1),0)/2+3));
+    });
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetViews><sheetView workbookViewId="0"><pane xSplit="${sh.keyCols}" ySplit="1" topLeftCell="${colL(sh.keyCols)}2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>
+<sheetFormatPr defaultRowHeight="16.5"/>
+<cols>${widths.map((w,c)=>`<col min="${c+1}" max="${c+1}" width="${w}" customWidth="1"/>`).join("")}</cols>
+<sheetData>${rowsXml}</sheetData>
+${sh.rows.length?`<autoFilter ref="A1:${lastL}${sh.rows.length+1}"/>`:""}
+</worksheet>`;
+  };
+  const zip=new window.JSZip();
+  zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((s,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>`);
+  zip.file("_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
+  zip.file("xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView/></bookViews><sheets>${sheets.map((s,i)=>`<sheet name="${x(s.safeName)}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join("")}</sheets></workbook>`);
+  zip.file("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((s,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`);
+  zip.file("xl/styles.xml", styles);
+  sheets.forEach((s,i)=>zip.file(`xl/worksheets/sheet${i+1}.xml`, sheetXml(s)));
+  return zip.generateAsync({type:"blob", mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
 }
 /* 이미지 내보내기 — 콘티·파일 과제 중 고른 것만 */
 async function openClassImageExportModal(classId, btn){
