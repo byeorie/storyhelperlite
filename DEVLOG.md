@@ -2,6 +2,12 @@
 
 프로젝트 파일이 생성/수정/삭제될 때마다 이 파일을 갱신합니다.
 
+## 2026-12-12 (2) — git origin에서 만료된 토큰 제거
+
+- push 실패 원인: origin 주소와 `.github-pat`의 PAT가 만료됨(GitHub API 401).
+- `git remote set-url origin https://github.com/byeorie/storyhelperlite.git` — 토큰 없는 주소로. 인증은 Git Credential Manager(GitHub 로그인)가 맡는다. `autopush.bat` 등 bat 파일은 그대로 동작.
+- `CLAUDE.md`: "origin에 PAT 포함" 설명을 고치고, `.github-pat` 토큰이 만료됐다는 메모 추가.
+
 ## 2026-12-12 — 과목별 성적 엑셀 내보내기
 
 **요청**: "교수계정에서 과목별로 성적 출력을 하면, 열(과제명), 행(학생이름)으로 엑셀 파일 만들어줘." + "과제 제출을 안한사람은 0점으로."

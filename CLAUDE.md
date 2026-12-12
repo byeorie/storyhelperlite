@@ -2,7 +2,9 @@
 
 ## 로컬 폴더 (2026-08-14부터 git 연결됨)
 "C:\Users\byeor\Claude\Projects\이야기 도우미" 폴더가 실제 GitHub 저장소와 git으로 연결되어 있다
-(origin에 PAT 포함, `git push`/`git pull` 즉시 가능). 예전에 쓰던 "StoryHelperLite" 폴더는 커밋 1개짜리
+(2026-12-12부터 origin 주소에 토큰을 넣지 않음 — 인증은 Windows의 Git Credential Manager(`credential.helper=manager`)에
+저장된 GitHub 로그인이 맡는다. `git push`/`git pull` 즉시 가능. 로그인이 풀려 push가 막히면 터미널 프롬프트를 끄지 말고
+그냥 `git push`를 실행해 GitHub 로그인 창이 뜨게 한 뒤 사용자에게 로그인을 요청할 것). 예전에 쓰던 "StoryHelperLite" 폴더는 커밋 1개짜리
 방치된 옛날 클론(Gemini/Google Drive 연동 시절)이라 더 이상 사용하지 않는다 — 헷갈리지 말 것.
 - 사용자가 직접: `autopush.bat` 더블클릭(add+commit+push), `pull.bat` 더블클릭(fetch+hard reset)
 - Claude(Cowork 세션)가: 이 폴더는 `mcp__remote-devices__*` 디바이스 브리지로 접근. 클라우드 샌드박스의
@@ -47,6 +49,8 @@
 - GitHub: https://github.com/byeorie/storyhelperlite
 - 배포: Cloudflare Pages (main 브랜치 push 시 자동 재배포)
 - PAT: 프로젝트 폴더의 `.github-pat` 파일에 저장됨 (git 추적 대상 아님, `.gitignore`에 등록됨). 푸시 작업 시작 전 이 파일을 Read 툴로 읽어서 사용할 것 (GitHub push protection으로 CLAUDE.md에 직접 저장 불가하며, "Claude 메모리"는 세션 간 보장되지 않아 이 방식으로 변경함 — 2026-07-16)
+  - **2026-12-12: 이 파일의 토큰은 만료됨(GitHub API 401).** 로컬 폴더는 토큰 없이 Credential Manager로 push하므로 필요 없다.
+    클라우드 샌드박스 클론 방식(위 "GitHub 자동 푸시 방법")을 다시 쓰려면 사용자에게 새 PAT 발급을 요청해 `.github-pat`를 갱신할 것
 
 ## 파일 수정 규칙
 - 파일 생성/수정/삭제 시 DEVLOG.md 업데이트
