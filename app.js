@@ -10401,6 +10401,17 @@ async function rFeedbackDetail(type, id, version){
     wrap.innerHTML=evalHtml+(sub.checkedAt
       ? `<p class="hint">교수님이 이 과제를 확인하셨습니다. (${esc(fmtDate(sub.checkedAt))}) 첨삭 내용은 아직 없습니다.</p>`
       : `<p class="hint">아직 첨삭 전입니다.</p>`);
+    /* 2026-12-12: 첨삭 전이라도 파일 과제·콘티는 내가 낸 파일(그림)을 보여준다 — 예전엔 안내 문구만 떠서
+       학생이 "내가 뭘 냈는지"조차 볼 수 없었다 */
+    if(sub.type==="storyboard" || sub.type==="file"){
+      const own=document.createElement("div"); own.style.marginTop="12px";
+      wrap.appendChild(own);
+      renderSbFeedbackBlocks(own, Array.isArray(sub.data)?sub.data:[], null, {
+        editable:false, memos:[],
+        submittedLabel: sub.type==="file" ? "내가 낸 파일" : "내가 제출한 콘티",
+        emptyText: sub.type==="file" ? "제출된 파일이 없습니다." : undefined,
+      });
+    }
     return;
   }
   if(sub.type==="storyboard" || sub.type==="file"){
