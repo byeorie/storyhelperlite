@@ -12688,11 +12688,16 @@ async function openGradeExportModal(btn){
   const box=document.createElement("div"); box.className="plot-modal";
   box.innerHTML=`<div class="plot-picker-top"><span class="plot-picker-title">성적 엑셀 내려받기</span></div>
     <p class="hint">과목을 고르면 행 = 학생(학번·이름), 열 = 과제, 맨 끝 = 합계인 엑셀 파일을 만듭니다. 분반마다 시트가 하나씩 생기고,
-      분반을 2개 이상 고르면 맨 앞에 <b>전체</b> 시트가 추가됩니다. 재제출한 과제는 점수가 매겨진 가장 최근 차수의 점수를 쓰고, <b>제출하지 않은 과제는 0점</b>, 냈지만 점수가 없으면 <b>미채점</b>으로 적힙니다.</p>
+      분반을 2개 이상 고르면 맨 앞에 <b>전체</b> 시트가 추가됩니다. 아래에서 내보낼 과제를 고를 수 있습니다. 재제출한 과제는 점수가 매겨진 가장 최근 차수의 점수를 쓰고, <b>제출하지 않은 과제는 0점</b>, 냈지만 점수가 없으면 <b>미채점</b>으로 적힙니다.</p>
     <label style="display:block;margin:10px 0 4px"><b>과목</b></label>
     <select id="gradeSubj" style="width:100%">${subjList.map(([k],i)=>`<option value="${i}">${esc(k||"(이름 없음)")}</option>`).join("")}</select>
     <label style="display:block;margin:12px 0 4px"><b>분반</b></label>
-    <div id="gradeSecs" style="display:flex;flex-direction:column;gap:6px;max-height:40vh;overflow:auto"></div>
+    <div id="gradeSecs" style="display:flex;flex-direction:column;gap:6px;max-height:20vh;overflow:auto"></div>
+    <div style="display:flex;align-items:center;gap:8px;margin:12px 0 4px"><b>과제</b>
+      <span class="hint" id="gradeAsgCount"></span>
+      <button type="button" class="btn ghost sm" id="gradeAsgAll" style="margin-left:auto">전체 선택</button>
+      <button type="button" class="btn ghost sm" id="gradeAsgNone">전체 해제</button></div>
+    <div id="gradeAsgs" style="display:flex;flex-direction:column;gap:6px;max-height:32vh;overflow:auto"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
       <button type="button" class="btn ghost" data-act="cancel">취소</button>
       <button type="button" class="btn" data-act="ok">${ICONS.download} 내려받기</button>
@@ -12701,11 +12706,39 @@ async function openGradeExportModal(btn){
   const close=()=>{ if(overlay.isConnected) document.body.removeChild(overlay); };
   overlay.addEventListener("click", e=>{ if(e.target===overlay) close(); });
   box.querySelector('[data-act="cancel"]').onclick=close;
-  const sel=box.querySelector("#gradeSubj"), secs=box.querySelector("#gradeSecs");
+  const sel=box.querySelector("#gradeSubj"), secs=box.querySelector("#gradeSecs"), asgs=box.querySelector("#gradeAsgs");
+  /* 2026-12-12: 내보낼 과제 고르기 — 과제 열과 같은 기준(과제명+종류)으로 묶어 한 줄씩. 끈 과제는 분반·과목을 바꿔도 기억한다.
+     「… (잘못 제출)」 과제함은 처음부터 꺼둔다. */
+  const unchecked=new Set();
+  data.assigns.forEach(a=>{ if(/\(잘못 제출\)\s*$/.test(String(a.title||""))) unchecked.add(assignHubKey(a)); });
+  const pickedClasses=()=>{ const ids=new Set([...secs.querySelectorAll("input:checked")].map(i=>Number(i.value))); return subjList[Number(sel.value)][1].filter(cl=>ids.has(cl.id)); };
+  const countAsg=()=>{ const all=asgs.querySelectorAll("input"), on=asgs.querySelectorAll("input:checked"); box.querySelector("#gradeAsgCount").textContent=all.length?`${on.length} / ${all.length}개 선택`:""; };
+  const drawAsgs=()=>{
+    const cls=pickedClasses(), ids=new Set(cls.map(cl=>cl.id));
+    const groups=new Map();
+    data.assigns.filter(a=>ids.has(a.class_id)).forEach(a=>{ const k=assignHubKey(a); if(!groups.has(k)) groups.set(k, []); groups.get(k).push(a); });
+    const list=[...groups.entries()].sort((x,y)=>Math.min(...x[1].map(a=>a.created_at||0))-Math.min(...y[1].map(a=>a.created_at||0))||x[1][0].id-y[1][0].id);
+    if(!list.length){ asgs.innerHTML=`<p class="hint">고른 분반에 과제가 없습니다.</p>`; countAsg(); return; }
+    asgs.innerHTML=list.map(([k,g],i)=>{
+      const a=g[0], ms=[...new Set(g.map(x=>x.max_score).filter(v=>v!=null))];
+      const secNames=cls.length>1?cls.filter(cl=>g.some(x=>x.class_id===cl.id)).map(cl=>cl.section||classLabel(cl)).join("·"):"";
+      return `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-i="${i}"${unchecked.has(k)?"":" checked"}>
+        ${esc(String(a.title||"").replace(/\s+/g," ").trim()||"(제목 없음)")}
+        <span class="hint">(${a.type?esc(TYPE_LABEL[a.type]||a.type):"종류 미지정"}${ms.length===1?` · ${ms[0]}점`:""}${secNames?` · ${esc(secNames)}`:""})</span></label>`;
+    }).join("");
+    asgs._keys=list.map(([k])=>k);
+    asgs.querySelectorAll("input").forEach(inp=>{ inp.onchange=()=>{ const k=asgs._keys[Number(inp.dataset.i)]; if(inp.checked) unchecked.delete(k); else unchecked.add(k); countAsg(); }; });
+    countAsg();
+  };
+  const setAllAsg=on=>{ asgs.querySelectorAll("input").forEach(inp=>{ inp.checked=on; inp.onchange(); }); };
+  box.querySelector("#gradeAsgAll").onclick=()=>setAllAsg(true);
+  box.querySelector("#gradeAsgNone").onclick=()=>setAllAsg(false);
   const drawSecs=()=>{
     const cls=subjList[Number(sel.value)][1];
     secs.innerHTML=cls.map(cl=>`<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" value="${cl.id}" checked>
       ${esc(cl.section?cl.section:classLabel(cl))} <span class="hint">(과제 ${nAssign(cl)}개 · 수강생 ${data.memberships.filter(m=>m.class_id===cl.id).length}명)</span></label>`).join("");
+    secs.querySelectorAll("input").forEach(inp=>{ inp.onchange=drawAsgs; });
+    drawAsgs();
   };
   sel.onchange=drawSecs; drawSecs();
   box.querySelector('[data-act="ok"]').onclick=async ()=>{
@@ -12714,13 +12747,15 @@ async function openGradeExportModal(btn){
     const picked=cls.filter(cl=>ids.has(cl.id));
     if(!picked.length){ alert("분반을 하나 이상 골라주세요."); return; }
     if(!picked.some(cl=>nAssign(cl))){ alert("고른 분반에 과제가 없습니다."); return; }
+    const keys=new Set([...asgs.querySelectorAll("input:checked")].map(inp=>asgs._keys[Number(inp.dataset.i)]));
+    if(!keys.size){ alert("내보낼 과제를 하나 이상 골라주세요."); return; }
     const okBtn=box.querySelector('[data-act="ok"]'); okBtn.disabled=true; okBtn.textContent="만드는 중…";
     try{
       if(!window.JSZip) await loadScriptOnce("https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js");
       const secName=cl=>cl.section?(/분반$/.test(String(cl.section).trim())?String(cl.section).trim():String(cl.section).trim()+"분반"):classLabel(cl);
       const sheets=[];
-      if(picked.length>1) sheets.push({name:"전체", ...buildGradeSheet(picked, data, true, secName)});
-      picked.forEach(cl=>sheets.push({name:secName(cl), ...buildGradeSheet([cl], data, false, secName)}));
+      if(picked.length>1) sheets.push({name:"전체", ...buildGradeSheet(picked, data, true, secName, keys)});
+      picked.forEach(cl=>sheets.push({name:secName(cl), ...buildGradeSheet([cl], data, false, secName, keys)}));
       const d=new Date(), ymd=d.getFullYear()+String(d.getMonth()+1).padStart(2,"0")+String(d.getDate()).padStart(2,"0");
       bulkSaveBlob(await gradeXlsxBlob(sheets), `${bulkSafeName(subjName||"수업")}_성적_${ymd}.xlsx`);
       close();
@@ -12731,9 +12766,10 @@ async function openGradeExportModal(btn){
   };
 }
 /* 시트 하나의 표 — {header:[...], rows:[[...]], keyCols} (값: 숫자 / 문자열 / null=빈칸 / {sum:true}=합계 수식) */
-function buildGradeSheet(classList, data, withSection, secName){
+function buildGradeSheet(classList, data, withSection, secName, keys){
   const classIds=new Set(classList.map(cl=>cl.id));
-  const assigns=data.assigns.filter(a=>classIds.has(a.class_id));
+  /* keys(고른 과제의 과제명+종류)가 있으면 그 과제만 열로 */
+  const assigns=data.assigns.filter(a=>classIds.has(a.class_id) && (!keys || keys.has(assignHubKey(a))));
   /* 과제 열 — 과제명+종류로 묶고, 가장 먼저 만든 폴더 순서로 */
   const groups=new Map();
   assigns.forEach(a=>{ const k=assignHubKey(a); if(!groups.has(k)) groups.set(k, []); groups.get(k).push(a); });
