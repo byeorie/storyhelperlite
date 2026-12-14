@@ -9653,7 +9653,10 @@ function notifyStackEl(){ return document.getElementById("notifyStack"); }
 function refreshNotifyPolling(){
   if(notifyTimer){ clearInterval(notifyTimer); notifyTimer=null; }
   if(typeof currentUser==="undefined" || !currentUser){ notifyClearToasts(); return; }
-  fetchNotifications();
+  fetchNotifications(true);
+  /* 2026-12-14: 교수 알림은 주기 호출을 막았다 — 교수 알림 쿼리가 부를 때마다 그 교수의 제출물 전체를 훑어
+     D1 하루 읽기 한도(5M)의 90%를 썼다. 교수는 접속(로그인·새로고침)할 때 한 번만 불러온다. */
+  if(isProfessor()) return;
   notifyTimer = setInterval(fetchNotifications, NOTIFY_POLL_MS);
 }
 function notifyClearToasts(){
@@ -9663,8 +9666,10 @@ function notifyClearToasts(){
 /* 다른 탭을 보다가 돌아오면 기다리지 않고 바로 한 번 갱신한다 */
 document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) fetchNotifications(); });
 
-async function fetchNotifications(){
+async function fetchNotifications(onLogin){
   if(typeof currentUser==="undefined" || !currentUser) return;
+  /* 교수: 접속할 때 한 번만(refreshNotifyPolling) — 탭 복귀·과제 확인 후 다시 부르기도 막는다 */
+  if(isProfessor() && onLogin!==true) return;
   if(document.hidden) return;  // 숨겨진 탭에서는 서버를 부르지 않는다
   const res=await apiFetch("notifications");
   if(!res.ok || !res.body) return;   // 서버가 잠시 안 될 때는 조용히 넘어간다(직전 알림 유지)
@@ -11546,12 +11551,14 @@ async function loadClassBoard(c){
    - [자동] 체크 상태는 localStorage에 기억한다. */
 const PROF_AUTO_SEC=60;            /* 자동 새로고침 주기(초) — 2026-09-15 20초 → 1분 */
 const PROF_AUTO_LABEL="1분";        /* 화면에 보여줄 주기 문구 */
-const PROF_AUTO_KEY="storyhelper_prof_autorefresh";
+/* 2026-12-14: 기본값을 "끔"으로 — 자동 새로고침도 D1 읽기를 쓴다(과제함 목록 한 번에 그 수업 제출물 전체).
+   키 이름을 바꿔 예전에 켜져 있던 브라우저도 모두 꺼진 상태로 시작한다. [자동]을 직접 켠 사람만 켜진다. */
+const PROF_AUTO_KEY="storyhelper_prof_autorefresh_v2";
 let profAutoTimer=null;
 /* 자동 새로고침이 내용이 똑같은 목록을 20초마다 새로 그리면, 마침 누르려던 버튼이 사라졌다 생기며
    클릭이 헛나간다. 직전에 그린 HTML을 기억해 두고 같으면 건너뛴다(화면을 새로 만들 때 ""로 초기화). */
 let profAssignSig="", assignFolderSig="";
-function profAutoOn(){ try{ return localStorage.getItem(PROF_AUTO_KEY)!=="0"; }catch(e){ return true; } }
+function profAutoOn(){ try{ return localStorage.getItem(PROF_AUTO_KEY)==="1"; }catch(e){ return false; } }
 function profAutoSet(on){ try{ localStorage.setItem(PROF_AUTO_KEY, on?"1":"0"); }catch(e){} }
 function profAutoStop(){ if(profAutoTimer){ clearInterval(profAutoTimer); profAutoTimer=null; } }
 function profAutoStart(reload){
