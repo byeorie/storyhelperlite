@@ -7906,22 +7906,33 @@ function compressCanvasToLimit(canvas, maxBytes, cb){
 /* blob.type을 그대로 보낸다 — 합친 그림은 image/jpeg, 층 3장은 투명도를 지켜야 하므로 image/png */
 /* opts.fileCheck(2026-11-24, 파일 제출 과제): 원본 크기를 X-File-Size로 보내 서버가 받은 바이트 수와 대조하고
    (전송 중 잘림 방지), 서버도 JPEG/PNG가 끝까지 온전한지 검사한다. 응답의 size도 다시 맞춰 본다. */
+/* 2026-12-14: 파일 제출이 "파일을 올리는 데 실패했습니다"로만 끝나 원인을 알 수 없던 문제 — 실패 이유를
+   lastUploadError에 남겨 제출 화면의 알림에 함께 보여 주고, 서버가 이유를 말하지 않은 실패(인터넷 끊김,
+   Cloudflare 5xx, 덜 받은 전송)는 한 번 더 자동으로 올려 본다. 서버가 이유를 말한 거절(용량·손상)은 다시 하지 않는다. */
+let lastUploadError="";
 async function uploadStoryboardBlob(blob, opts){
   const token=typeof getToken==="function" ? getToken() : null;
-  if(!token) return null;
+  if(!token){ lastUploadError="로그인이 풀렸습니다. 다시 로그인한 뒤 제출해 주세요"; return null; }
   const check=!!(opts && opts.fileCheck);
-  try{
-    const headers={"Authorization":"Bearer "+token, "Content-Type":(blob&&blob.type)||"image/jpeg"};
-    if(check){ headers["X-File-Check"]="1"; headers["X-File-Size"]=String(blob.size); }
-    const r=await fetch("/api/storyboard-image", {method:"POST", headers, body:blob});
-    if(!r.ok){
-      if(check){ const e=await r.json().catch(()=>null); if(e && e.error) alert(e.error); }
-      return null;
-    }
-    const j=await r.json().catch(()=>null);
-    if(check && j && j.size!=null && Number(j.size)!==blob.size) return null;
-    return (j && j.key) || null;
-  }catch(e){ return null; }
+  const tries=check?2:1;
+  for(let t=0;t<tries;t++){
+    try{
+      const headers={"Authorization":"Bearer "+token, "Content-Type":(blob&&blob.type)||"image/jpeg"};
+      if(check){ headers["X-File-Check"]="1"; headers["X-File-Size"]=String(blob.size); }
+      const r=await fetch("/api/storyboard-image", {method:"POST", headers, body:blob});
+      if(!r.ok){
+        const e=await r.json().catch(()=>null);
+        if(e && e.error){ lastUploadError=e.error; return null; }      /* 서버가 거절 이유를 말함 — 다시 해도 같다 */
+        lastUploadError=`서버가 응답하지 않았습니다(오류 ${r.status})`;
+        continue;
+      }
+      const j=await r.json().catch(()=>null);
+      if(check && j && j.size!=null && Number(j.size)!==blob.size){ lastUploadError="파일이 끝까지 전송되지 않았습니다"; continue; }
+      if(j && j.key) return j.key;
+      lastUploadError="서버 응답을 읽지 못했습니다";
+    }catch(e){ lastUploadError="인터넷 연결이 끊겼거나 서버에 닿지 못했습니다"; }
+  }
+  return null;
 }
 async function deleteStoryboardImage(key){
   const token=typeof getToken==="function" ? getToken() : null;
@@ -9988,20 +9999,22 @@ async function buildSubmissionData(type){
     /* 2026-09-15: 파일 과제 — 고른 파일을 지금 올리고, 콘티 피드백 화면이 그대로 쓸 수 있는 모양으로 돌려준다
        (블록 하나 = 파일 하나). 하나라도 업로드에 실패하면 null을 돌려 제출을 멈춘다. */
     if(!pendingFiles.length) return [];
+    lastUploadError="";
     const out=[];
     for(let i=0;i<pendingFiles.length;i++){
       const it=pendingFiles[i];
+      const fail=()=>{ lastUploadError=`${it.file.name} — ${lastUploadError||"알 수 없는 오류"}`; return null; };
       if(it.kind==="image"){
         /* 2026-11-24: 고른 뒤 파일이 바뀌었을 수 있으니 올리기 직전에 한 번 더 검사하고, 서버에도 원본 크기를 알려 대조한다 */
         const bad=await imageFileProblem(it.file);
-        if(bad){ alert(`${it.file.name} — 손상된 이미지입니다: ${bad}.\n그림 프로그램에서 다시 저장(내보내기)한 뒤 다시 골라 주세요.`); return null; }
+        if(bad){ lastUploadError=`손상된 이미지입니다: ${bad}. 그림 프로그램에서 다시 저장(내보내기)한 뒤 다시 골라 주세요`; return fail(); }
         const key=await uploadStoryboardBlob(it.file, {fileCheck:true});
-        if(!key) return null;
+        if(!key) return fail();
         out.push({id:it.id, no:i+1, title:it.file.name, key, size:await imageSizeKeyOf(it.file),
                   fileKind:"image", fileName:it.file.name, bytes:it.file.size});
       }else{
         const key=await uploadAssignmentFile(it.file);
-        if(!key) return null;
+        if(!key) return fail();
         out.push({id:it.id, no:i+1, title:it.file.name, key, clip:true,
                   fileKind:"clip", fileName:it.file.name, bytes:it.file.size});
       }
@@ -10096,14 +10109,23 @@ function fileDownloadUrl(key, name){
 }
 async function uploadAssignmentFile(file){
   const token=typeof getToken==="function" ? getToken() : null;
-  if(!token) return null;
-  try{
-    const r=await fetch("/api/assignment-file?name="+encodeURIComponent(file.name),
-      {method:"POST", headers:{"Authorization":"Bearer "+token, "Content-Type":"application/octet-stream"}, body:file});
-    if(!r.ok) return null;
-    const j=await r.json().catch(()=>null);
-    return (j && j.key) || null;
-  }catch(e){ return null; }
+  if(!token){ lastUploadError="로그인이 풀렸습니다. 다시 로그인한 뒤 제출해 주세요"; return null; }
+  for(let t=0;t<2;t++){   /* 이유 없는 실패는 한 번 더 (uploadStoryboardBlob과 같은 규칙) */
+    try{
+      const r=await fetch("/api/assignment-file?name="+encodeURIComponent(file.name),
+        {method:"POST", headers:{"Authorization":"Bearer "+token, "Content-Type":"application/octet-stream"}, body:file});
+      if(!r.ok){
+        const e=await r.json().catch(()=>null);
+        if(e && e.error){ lastUploadError=e.error; return null; }
+        lastUploadError=`서버가 응답하지 않았습니다(오류 ${r.status})`;
+        continue;
+      }
+      const j=await r.json().catch(()=>null);
+      if(j && j.key) return j.key;
+      lastUploadError="서버 응답을 읽지 못했습니다";
+    }catch(e){ lastUploadError="인터넷 연결이 끊겼거나 서버에 닿지 못했습니다"; }
+  }
+  return null;
 }
 /* 올린 그림의 실제 비율을 콘티 "프리사이즈"(가로 690 고정) 값으로 바꾼다 —
    첨삭 화면의 미리보기 크기와 피드백 그리기 캔버스가 이 값을 쓴다(그리기 모달은 실제 해상도를 다시 잰다) */
@@ -10301,7 +10323,7 @@ async function openSubmitModal(type){
       const restore=()=>{ btn.disabled=false; btn.textContent=""; btn.innerHTML=`<b>${esc(btn.dataset.title||"")}</b>`; };
       const data=await buildSubmissionData(type);
       if(type==="storyboard" && (!data || !data.length)){ alert("아직 만든 콘티가 없습니다."); restore(); return; }
-      if(type==="file" && !data){ alert("파일을 올리는 데 실패했습니다. 잠시 후 다시 시도해 주세요."); restore(); return; }
+      if(type==="file" && !data){ alert(`파일을 올리는 데 실패했습니다.\n\n${lastUploadError||"알 수 없는 오류"}\n\n잠시 후 다시 시도해 주세요. 계속 안 되면 이 화면을 캡처해 교수님께 보내 주세요.`); restore(); return; }
       if(type==="file" && !data.length){ alert("먼저 [파일 고르기]로 낼 파일을 골라주세요."); restore(); return; }
       if(type==="practice" && !data.items.some(it=>it.id!=="prompt" && (it.text||"").trim())){ alert("아직 작성한 내용이 없습니다."); restore(); return; }
       const r=await apiFetch("student-submit", {method:"POST", body:JSON.stringify({
