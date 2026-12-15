@@ -13379,6 +13379,7 @@ function buildReviewPairs(type, data, feedback){
           id:b.id||("i"+s.bi), label:`${s.bi+1}. ${b.title||"(제목 없음)"}`, kind:"write", moved:mv,
           group: secId ? {id:secId, name:secName||"섹션"} : null,
           subgroup: grpId ? {id:grpId, name:grpName||"그룹"} : null,
+          title:b.title||"",
           before:b.text||"",
           after: f && f.deleted ? "" : (f && typeof f.text==="string" ? f.text : (b.text||"")),
           deleted: !!(f && f.deleted),
@@ -13395,6 +13396,7 @@ function buildReviewPairs(type, data, feedback){
         kind:"write",
         group: b.sectionId ? {id:b.sectionId, name:b.sectionName||"섹션"} : null,
         subgroup: b.groupId ? {id:b.groupId, name:b.groupName||"그룹"} : null,
+        title:b.title||"",
         before:b.text||"",
         after: fbItem&&typeof fbItem.text==="string" ? fbItem.text : (b.text||""),
         /* 2026-09-15: 지문/대사 칸 구조 — 있으면 이 경계대로 그린다(옛 제출물은 없어서 null) */
@@ -14486,6 +14488,12 @@ function rvSceneShell(p, num){
   const head=document.createElement("div"); head.className="scene-head";
   const n=document.createElement("span"); n.className="scene-num"; n.textContent=p.deleted?"–":String(num||"");
   const sp=document.createElement("div"); sp.className="scene-title-spacer";
+  /* 2026-12-16: 학생이 칸의 "플롯 / 제목"에 적은 글 — 본문을 비우고 제목에만 쓴 칸도 있어서,
+     안 보여 주면 첨삭 화면에서 그 칸이 통째로 빈 칸처럼 보였다. 읽기 전용으로 머리에 보여 준다. */
+  if(p.title && p.title.trim()){
+    const t=document.createElement("div"); t.className="scene-title rv-scene-title"; t.textContent=p.title;
+    sp.appendChild(t);
+  }
   const meta=p.meta||{};
   const mrow=document.createElement("div"); mrow.className="scene-meta-row";
   [["배경",meta.backgrounds],["캐릭터",meta.characters]].forEach(([lb,list])=>{

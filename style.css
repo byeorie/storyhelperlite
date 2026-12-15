@@ -453,6 +453,7 @@ body.sb-collapsed .plot-modal-overlay.center-content{left:44px}
 .scene-del-btn:hover{color:#b3503a}
 /* 그룹 안 칸 블록: 제목 칸 자리를 빈 공간으로 대신해 버튼 위치를 유지 */
 .scene-title-spacer{flex:1 1 auto;min-width:0}
+.scene-title-spacer .rv-scene-title{margin-bottom:4px}
 .scene-title{flex:1 1 auto;min-width:0;font-size:11px;font-weight:800;color:var(--ink);
   border:1px solid var(--line);border-radius:6px;line-height:1.5;
   padding:6px 10px;margin:0;background:#e2dbca;font-family:inherit;cursor:default;
