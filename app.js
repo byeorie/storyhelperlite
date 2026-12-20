@@ -11719,6 +11719,7 @@ function rProfAssignHub(){
     <div class="assign-folder-actions">
       <button class="btn" id="hubNewBtn">${ICONS.plus} 과제 등록</button>
       <button type="button" class="btn ghost hub-grade-btn" title="과목을 골라 학생×과제 점수표를 엑셀(.xlsx)로 내려받습니다">${ICONS.download} 성적 엑셀</button>
+      <select id="hubClassSel" class="hub-stu-class" title="수업(분반)별로 거르기"><option value="">전체 수업</option></select>
       <input type="search" id="hubFilter" class="hub-filter" placeholder="과제명 검색">
     </div>
     <div id="hubWrap"><p class="hint">불러오는 중…</p></div>`;
@@ -11860,7 +11861,12 @@ function drawProfHubStudents(c, data){
 function applyHubFilter(c){
   const q=(c.querySelector("#hubFilter").value||"").trim().toLowerCase();
   let shown=0;
-  c.querySelectorAll("#hubWrap [data-title]").forEach(g=>{ const on=!q || g.dataset.title.toLowerCase().includes(q); g.style.display=on?"":"none"; if(on) shown++; });
+  const cs=c.querySelector("#hubClassSel"), cls=cs?cs.value:"";
+  c.querySelectorAll("#hubWrap [data-title]").forEach(g=>{
+    let rowsOn=0;
+    g.querySelectorAll(".hub-row").forEach(r=>{ const ok=!cls || r.dataset.cls===cls; r.style.display=ok?"":"none"; if(ok) rowsOn++; });
+    const on=(!q || g.dataset.title.toLowerCase().includes(q)) && rowsOn>0;
+    g.style.display=on?"":"none"; if(on) shown++; });
   const empty=c.querySelector("#hubNoMatch"); if(empty) empty.style.display=(q && !shown)?"":"none";
   if(c._hubSyncSel) c._hubSyncSel();
 }
@@ -11886,7 +11892,7 @@ async function loadProfAssignHub(c){
   const labelOf=a=>{ const cl=classes.find(x=>x.id===(a.class_id??null)); return cl?classLabel(cl):"수업 미지정"; };
   const stateHtml=a=>!a.open?`<span class="hub-state closed">닫힘</span>`
     : isAssignPastDue(a)?`<span class="hub-state past">기한 지남</span>`:`<span class="hub-state open">제출 가능</span>`;
-  const rowHtml=a=>`<tr class="hub-row${isAssignOpen(a)?"":" closed"}" data-open="${a.id}" title="${esc(labelOf(a))} 제출함 열기">
+  const rowHtml=a=>`<tr class="hub-row${isAssignOpen(a)?"":" closed"}" data-open="${a.id}" data-cls="${a.class_id==null?"none":a.class_id}" title="${esc(labelOf(a))} 제출함 열기">
       <td class="hub-chk"><input type="checkbox" class="hub-sel" value="${a.id}"${hubSelected.has(a.id)?" checked":""} aria-label="${esc(labelOf(a))} 선택"></td>
       <td class="hub-cls">${esc(labelOf(a))}</td>
       <td class="hub-due">${a.due_at?esc(fmtDue(a.due_at)):`<span class="hint">기한 없음</span>`}</td>
@@ -11926,9 +11932,18 @@ async function loadProfAssignHub(c){
       ${list.map(groupHtml).join("")}
     </table></div>
     <p class="hint" id="hubNoMatch" style="display:none">검색과 맞는 과제가 없습니다.</p>`;
+  /* 2026-12-20: 수업(분반)별 필터 — 고른 수업의 폴더 줄만 보이고, 줄이 하나도 없는 과제 묶음은 숨긴다 */
+  const cSel=c.querySelector("#hubClassSel");
+  if(cSel){
+    const saved=hubSS("sh_hubClass")||"";
+    cSel.innerHTML=`<option value="">전체 수업</option>`+classes.map(cl=>`<option value="${cl.id}">${esc(classLabel(cl))}</option>`).join("")
+      +(assigns.some(a=>a.class_id==null)?`<option value="none">수업 미지정 과제</option>`:"");
+    cSel.value=[...cSel.options].some(o=>o.value===saved)?saved:"";
+    cSel.onchange=()=>{ hubSS("sh_hubClass", cSel.value); applyHubFilter(c); };
+  }
 
   /* 선택 — 검색으로 숨긴 줄은 [전체]·묶음 체크에서 빼고, 일괄 작업도 보이는 줄만 대상으로 한다 */
-  const visible=el=>{ const tb=el.closest("tbody"); return !tb || tb.style.display!=="none"; };
+  const visible=el=>{ const tb=el.closest("tbody"), tr=el.closest("tr"); return (!tb || tb.style.display!=="none") && (!tr || tr.style.display!=="none"); };
   const selIds=()=>[...wrap.querySelectorAll(".hub-sel:checked")].filter(visible).map(i=>Number(i.value));
   const setChk=(el, list)=>{ const on=list.filter(i=>i.checked).length; el.checked=list.length>0 && on===list.length; el.indeterminate=on>0 && on<list.length; };
   const syncSel=()=>{
@@ -11938,7 +11953,7 @@ async function loadProfAssignHub(c){
     wrap.querySelector("#hubSelN").innerHTML=n?`<b>${n}</b>개 폴더 선택`:"선택한 폴더 없음";
     ["#hubBulkDue","#hubBulkOpen","#hubBulkClose","#hubBulkClear"].forEach(s=>{ wrap.querySelector(s).disabled=!n; });
     wrap.querySelector("#hubBulk").classList.toggle("on", n>0);
-    wrap.querySelectorAll(".hub-gsel").forEach(gc=>setChk(gc, [...gc.closest("tbody").querySelectorAll(".hub-sel")]));
+    wrap.querySelectorAll(".hub-gsel").forEach(gc=>setChk(gc, [...gc.closest("tbody").querySelectorAll(".hub-sel")].filter(visible)));
     setChk(wrap.querySelector("#hubSelAll"), [...wrap.querySelectorAll(".hub-sel")].filter(visible));
     wrap.querySelectorAll(".hub-row").forEach(r=>r.classList.toggle("sel", r.querySelector(".hub-sel").checked));
   };
@@ -11946,7 +11961,7 @@ async function loadProfAssignHub(c){
   wrap.querySelectorAll(".hub-sel").forEach(i=>{ i.onchange=syncSel; i.onclick=e=>e.stopPropagation(); });
   wrap.querySelectorAll(".hub-chk").forEach(td=>{ td.onclick=e=>{ e.stopPropagation(); if(e.target===td){ const i=td.querySelector("input"); if(i){ i.click(); } } }; });
   wrap.querySelectorAll(".hub-gsel").forEach(gc=>{
-    gc.onchange=()=>{ gc.closest("tbody").querySelectorAll(".hub-sel").forEach(i=>{ i.checked=gc.checked; }); syncSel(); };
+    gc.onchange=()=>{ gc.closest("tbody").querySelectorAll(".hub-sel").forEach(i=>{ if(visible(i)) i.checked=gc.checked; }); syncSel(); };
   });
   wrap.querySelector("#hubSelAll").onchange=e=>{
     const on=e.target.checked;
