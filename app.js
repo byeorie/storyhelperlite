@@ -11604,7 +11604,7 @@ function renderClassAssignmentsTab(container, classId){
     <div id="profAssignWrap" class="prof-assign-grid"><p class="hint">불러오는 중…</p></div>`;
   container.querySelector("#profNewAssignBtn").onclick=()=>openNewAssignmentModal(classId);
   const cPdf=container.querySelector("#profClassPdfBtn"), cImg=container.querySelector("#profClassImgBtn");
-  cPdf.onclick=()=>{ if(!cPdf.dataset.busy) bulkExportClass(classId, "pdf", cPdf); };
+  cPdf.onclick=()=>{ if(!cPdf.dataset.busy) askExportScope("PDF 일괄 내보내기", null, all=>bulkExportClass(classId, "pdf", cPdf, null, all)); };
   cImg.onclick=()=>{ if(!cImg.dataset.busy) openClassImageExportModal(classId, cImg); };
   profAssignSig="";
   bindProfRefreshBar(container, "profAssignRefresh", ()=>renderProfAssignList(classId));
@@ -11719,7 +11719,7 @@ function rProfAssignHub(){
     <div class="assign-folder-actions">
       <button class="btn" id="hubNewBtn">${ICONS.plus} 과제 등록</button>
       <button type="button" class="btn ghost hub-grade-btn" title="과목을 골라 학생×과제 점수표를 엑셀(.xlsx)로 내려받습니다">${ICONS.download} 성적 엑셀</button>
-      <select id="hubClassSel" class="hub-stu-class" title="수업(분반)별로 거르기"><option value="">전체 수업</option></select>
+      <details id="hubClassSel" class="hub-cls-dd"><summary title="수업(분반)별로 거르기 — 여러 개를 고를 수 있습니다">전체 수업</summary><div class="hub-cls-panel"></div></details>
       <input type="search" id="hubFilter" class="hub-filter" placeholder="과제명 검색">
     </div>
     <div id="hubWrap"><p class="hint">불러오는 중…</p></div>`;
@@ -11828,14 +11828,13 @@ function drawProfHubStudents(c, data){
           <span class="hint">${esc(cl?classLabel(cl):"수업 미지정")} · ${a.due_at?("기한 "+esc(fmtDue(a.due_at))):"기한 없음"} · ${stateText(a)}</span></div>
         <div class="hub-sub-items">${items}</div></div>`;
     }).join(""));
-    const nSubs=fl.reduce((n,rows)=>n+rows.length,0);
     return `<div class="hub-group hub-stu${isOpen?" open":""}"><div class="hub-stu-top">
       <button type="button" class="hub-stu-head" data-stu="${st.id}">
         <span class="hub-stu-caret">${isOpen?"▾":"▸"}</span>
         <span class="hub-group-title">${esc(st.name||"")}</span><span class="hint">(${esc(st.username||"")})</span>
         ${clNames.length?`<span class="hint">${esc(clNames.join(", "))}</span>`:""}
         <span class="hint hub-stu-sum">${fl.length?`과제 ${fl.length}건 · 첨삭 완료 ${nDone} · 미확인 ${nTodo}`:"제출 없음"}</span>
-      </button>${fl.length?`<button type="button" class="btn ghost sm hub-stu-dl" data-dl="${st.id}" title="이 학생이 낸 과제(재제출 차수 전부)를 zip 하나로 내려받습니다${cls?" — 지금 고른 분반의 과제만":""}">${ICONS.download} 과제 다운로드 <span class="hint">(${nSubs}건)</span></button>`:""}</div>
+      </button>${fl.length?`<button type="button" class="btn ghost sm hub-stu-dl" data-dl="${st.id}" title="이 학생이 낸 과제를 zip 하나로 내려받습니다. 다시 낸 과제는 이전 제출물까지 받을지 고를 수 있습니다${cls?" — 지금 고른 분반의 과제만":""}">${ICONS.download} 과제 다운로드 <span class="hint">(${fl.length}건)</span></button>`:""}</div>
       ${isOpen?`<div class="hub-stu-body">${body}</div>`:""}</div>`;
   }).join("");
   wrap.querySelectorAll(".hub-stu-head").forEach(b=>{
@@ -11851,23 +11850,32 @@ function drawProfHubStudents(c, data){
       e.stopPropagation();
       if(b.dataset.busy) return;
       const st=data.students.find(x=>x.id===Number(b.dataset.dl)); if(!st) return;
-      exportStudentSubmissionsZip(st, stuFolders[st.id]||[], data, b);
+      const fl=stuFolders[st.id]||[];
+      askExportScope(`${st.name||"학생"} — 과제 다운로드`, fl.reduce((n,rows)=>n+rows.length-1,0),
+        all=>exportStudentSubmissionsZip(st, all?fl:fl.map(rows=>rows.slice(-1)), data, b));
     };
   });
   wrap.querySelectorAll(".hub-sub-item").forEach(b=>{
     b.onclick=()=>{ profReviewId=Number(b.dataset.review); profReviewVersion=null; profAssignFolderId=null; render(); window.scrollTo(0,0); };
   });
 }
+/* 2026-12-24: [과제별] 수업 필터 — 여러 수업을 체크. 아무것도 안 고르면 전체. 값은 수업 id 문자열(수업 미지정은 "none") */
+function hubClassPicked(){
+  try{ const v=JSON.parse(hubSS("sh_hubClass")||"[]"); return new Set((Array.isArray(v)?v:[v]).map(String)); }catch(e){ return new Set(); }
+}
+/* 펼친 수업 목록은 바깥을 누르거나 Esc를 누르면 닫는다 */
+document.addEventListener("click", e=>{ document.querySelectorAll("details.hub-cls-dd[open]").forEach(d=>{ if(!d.contains(e.target)) d.open=false; }); });
+document.addEventListener("keydown", e=>{ if(e.key==="Escape") document.querySelectorAll("details.hub-cls-dd[open]").forEach(d=>{ d.open=false; }); });
 function applyHubFilter(c){
   const q=(c.querySelector("#hubFilter").value||"").trim().toLowerCase();
   let shown=0;
-  const cs=c.querySelector("#hubClassSel"), cls=cs?cs.value:"";
+  const cls=hubClassPicked();
   c.querySelectorAll("#hubWrap [data-title]").forEach(g=>{
     let rowsOn=0;
-    g.querySelectorAll(".hub-row").forEach(r=>{ const ok=!cls || r.dataset.cls===cls; r.style.display=ok?"":"none"; if(ok) rowsOn++; });
+    g.querySelectorAll(".hub-row").forEach(r=>{ const ok=!cls.size || cls.has(r.dataset.cls); r.style.display=ok?"":"none"; if(ok) rowsOn++; });
     const on=(!q || g.dataset.title.toLowerCase().includes(q)) && rowsOn>0;
     g.style.display=on?"":"none"; if(on) shown++; });
-  const empty=c.querySelector("#hubNoMatch"); if(empty) empty.style.display=(q && !shown)?"":"none";
+  const empty=c.querySelector("#hubNoMatch"); if(empty) empty.style.display=((q || cls.size) && !shown)?"":"none";
   if(c._hubSyncSel) c._hubSyncSel();
 }
 /* 2026-11-27: [과제별] 화면을 카드 → 리스트(표)로. 과제 묶음마다 머리 줄(과제명·종류·배점·[수정]·없는 분반 ＋) 아래에
@@ -11931,15 +11939,27 @@ async function loadProfAssignHub(c){
       <thead><tr><th class="hub-chk"></th><th>분반</th><th>제출기한</th><th>제출</th><th>상태</th><th></th></tr></thead>
       ${list.map(groupHtml).join("")}
     </table></div>
-    <p class="hint" id="hubNoMatch" style="display:none">검색과 맞는 과제가 없습니다.</p>`;
+    <p class="hint" id="hubNoMatch" style="display:none">조건과 맞는 과제가 없습니다.</p>`;
   /* 2026-12-20: 수업(분반)별 필터 — 고른 수업의 폴더 줄만 보이고, 줄이 하나도 없는 과제 묶음은 숨긴다 */
   const cSel=c.querySelector("#hubClassSel");
   if(cSel){
-    const saved=hubSS("sh_hubClass")||"";
-    cSel.innerHTML=`<option value="">전체 수업</option>`+classes.map(cl=>`<option value="${cl.id}">${esc(classLabel(cl))}</option>`).join("")
-      +(assigns.some(a=>a.class_id==null)?`<option value="none">수업 미지정 과제</option>`:"");
-    cSel.value=[...cSel.options].some(o=>o.value===saved)?saved:"";
-    cSel.onchange=()=>{ hubSS("sh_hubClass", cSel.value); applyHubFilter(c); };
+    const opts=classes.map(cl=>({v:String(cl.id), label:classLabel(cl)}));
+    if(assigns.some(a=>a.class_id==null)) opts.push({v:"none", label:"수업 미지정 과제"});
+    const saved=hubClassPicked();
+    const sum=cSel.querySelector("summary"), panel=cSel.querySelector(".hub-cls-panel");
+    panel.innerHTML=`<button type="button" class="btn ghost sm hub-cls-all">전체 수업 보기</button>`
+      +opts.map(o=>`<label><input type="checkbox" value="${esc(o.v)}"${saved.has(o.v)?" checked":""}> <span>${esc(o.label)}</span></label>`).join("");
+    const boxes=[...panel.querySelectorAll("input")];
+    const sync=()=>{
+      const on=opts.filter((o,i)=>boxes[i].checked);
+      hubSS("sh_hubClass", JSON.stringify(on.map(o=>o.v)));
+      sum.textContent=!on.length?"전체 수업":on.length===1?on[0].label:`${on[0].label} 외 ${on.length-1}개`;
+      sum.classList.toggle("on", on.length>0);
+      panel.querySelector(".hub-cls-all").disabled=!on.length;
+    };
+    boxes.forEach(i=>{ i.onchange=()=>{ sync(); applyHubFilter(c); }; });
+    panel.querySelector(".hub-cls-all").onclick=()=>{ boxes.forEach(i=>{ i.checked=false; }); sync(); applyHubFilter(c); };
+    sync();   // 사라진 수업은 저장값에서도 빠진다
   }
 
   /* 선택 — 검색으로 숨긴 줄은 [전체]·묶음 체크에서 빼고, 일괄 작업도 보이는 줄만 대상으로 한다 */
@@ -12575,6 +12595,34 @@ function bulkSaveBlob(blob, fileName){
   a.href=URL.createObjectURL(blob); a.download=fileName; a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href), 60000);
 }
+/* 2026-12-24: PDF를 내려받기 전에 범위를 묻는다 — 기본은 최종 제출물(학생·종류마다 가장 최근 차수)만.
+   prevCount = 이전 차수 건수(모르면 생략). 0이면 고를 것이 없으므로 묻지 않고 바로 onOk(false). */
+function askExportScope(title, prevCount, onOk){
+  if(prevCount===0){ onOk(false); return; }
+  const overlay=document.createElement("div"); overlay.className="plot-modal-overlay";
+  const box=document.createElement("div"); box.className="plot-modal";
+  box.innerHTML=`<div class="plot-picker-top"><span class="plot-picker-title">${esc(title)}</span></div>
+    <div class="export-scope">
+      <label><input type="radio" name="exportScope" value="last" checked> <span><b>최종 제출물만</b><br><span class="hint">학생마다 가장 최근에 낸 제출물만 받습니다.</span></span></label>
+      <label><input type="radio" name="exportScope" value="all"> <span><b>이전 제출물도 함께</b>${prevCount?` <span class="hint">(이전 제출물 ${prevCount}건 추가)</span>`:""}<br><span class="hint">다시 낸 과제는 1차 · 2차…를 모두 받습니다. 파일 이름 끝에 _1차, _2차가 붙습니다.</span></span></label>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="btn ghost" data-act="cancel">취소</button>
+      <button type="button" class="btn" data-act="ok">${ICONS.download} 내려받기</button>
+    </div>`;
+  overlay.appendChild(box); document.body.appendChild(overlay);
+  const close=()=>{ if(overlay.isConnected) document.body.removeChild(overlay); };
+  overlay.addEventListener("click", e=>{ if(e.target===overlay) close(); });
+  box.querySelector('[data-act="cancel"]').onclick=close;
+  box.querySelector('[data-act="ok"]').onclick=()=>{ const all=box.querySelector('input[value="all"]').checked; close(); onOk(all); };
+}
+/* 제출함 목록(학생·종류당 최신 한 줄 + rounds)을 차수마다 한 건으로 펼친다. 차수가 하나뿐이면 파일명에 차수를 붙이지 않는다 */
+function bulkExpandRounds(list){
+  return list.flatMap(s=>{
+    const rounds=Array.isArray(s.rounds)?s.rounds:[];
+    return rounds.length>1 ? rounds.map(r=>({id:r.id, type:s.type, suffix:`_${r.round}차`})) : [s];
+  });
+}
 /* 제출물 목록을 하나씩 열어 makeFiles(sub, base)가 돌려준 [{name, blob}]을 zip(또는 zip 안 폴더)에 담는다 */
 async function bulkFillZip(target, assignment, submissionList, makeFiles, onStep){
   const used=new Set();
@@ -12585,7 +12633,7 @@ async function bulkFillZip(target, assignment, submissionList, makeFiles, onStep
       const res=await apiFetch("professor-submission?id="+submissionList[i].id);
       if(!res.ok || !res.body){ fail++; continue; }
       const sub=res.body.submission;
-      const files=await makeFiles(sub, bulkBaseName(assignment, sub.studentName||"학생"));
+      const files=await makeFiles(sub, bulkBaseName(assignment, sub.studentName||"학생")+(submissionList[i].suffix||""));
       files.forEach(f=>{ const dot=f.name.lastIndexOf("."); target.file(bulkUniqueName(used, f.name.slice(0,dot), f.name.slice(dot)), f.blob); });
       if(files.length) ok++;
     }catch(e){ fail++; }
@@ -12605,7 +12653,7 @@ async function bulkExportZip(assignment, submissionList, btn, label, makeFiles){
     if(!ok){ alert(label+" 내보내기에 실패했습니다(내보낼 내용이 없거나 오류)."); return; }
     btn.textContent="압축 중…";
     bulkSaveBlob(await zip.generateAsync({type:"blob"}), bulkBaseName(assignment, "")+`_${label}.zip`);
-    if(fail) alert(`${ok}명 내보내기 완료, ${fail}건은 실패해 제외했습니다.`);
+    if(fail) alert(`${ok}건 내보내기 완료, ${fail}건은 실패해 제외했습니다.`);
   }catch(e){
     alert(label+" 내보내기 중 오류가 발생했습니다: "+((e&&e.message)||e));
   }finally{
@@ -12613,8 +12661,8 @@ async function bulkExportZip(assignment, submissionList, btn, label, makeFiles){
   }
 }
 /* 2026-10-05 (3): 수업(과목) 단위 일괄 내보내기 — 과제마다 zip 안에 폴더(과목명_분반_과제명)를 만들어 담는다.
-   assignmentIds를 주면 그 과제만, 안 주면 제출물이 있는 과제 전부. */
-async function bulkExportClass(classId, kind, btn, assignmentIds){
+   assignmentIds를 주면 그 과제만, 안 주면 제출물이 있는 과제 전부. includePrev면 이전 차수도 담는다. */
+async function bulkExportClass(classId, kind, btn, assignmentIds, includePrev){
   const label = kind==="image" ? "이미지" : "PDF";
   const makeFiles = kind==="image" ? bulkImageFiles : async (sub, base)=>[{name:base+".pdf", blob:await submissionToPdfBlob(sub)}];
   const origHtml=btn.innerHTML;
@@ -12636,10 +12684,11 @@ async function bulkExportClass(classId, kind, btn, assignmentIds){
       let subs=ar.body.submissions||[];
       if(kind==="image") subs=subs.filter(s=>s.type==="storyboard"||s.type==="file");
       if(!subs.length) continue;
+      if(includePrev) subs=bulkExpandRounds(subs);
       if(!info) info=assignment;
       const folderName=bulkUniqueName(folders, bulkBaseName(assignment, ""), "");
       const {ok, fail}=await bulkFillZip(zip.folder(folderName), assignment, subs, makeFiles,
-        i=>{ btn.textContent=`${label} 만드는 중… 과제 ${k+1}/${list.length} · ${i+1}/${subs.length}명`; });
+        i=>{ btn.textContent=`${label} 만드는 중… 과제 ${k+1}/${list.length} · ${i+1}/${subs.length}건`; });
       okAll+=ok; failAll+=fail;
     }
     if(!okAll){ alert(label+" 내보내기에 실패했습니다(내보낼 내용이 없거나 오류)."); return; }
@@ -12653,7 +12702,7 @@ async function bulkExportClass(classId, kind, btn, assignmentIds){
     btn.disabled=false; btn.innerHTML=origHtml; delete btn.dataset.busy;
   }
 }
-/* 2026-11-24: [과제 관리] 학생별 — 학생 한 명의 과제를 zip 하나로 (재제출 차수 전부)
+/* 2026-11-24: [과제 관리] 학생별 — 학생 한 명의 과제를 zip 하나로 (2026-12-24: 기본은 최종 차수만, 고르면 이전 차수도)
    zip 안에 과제 폴더마다 폴더(과목명_분반_과제명)를 만들고, 차수마다 PDF(원본 + 그 차수의 최신 첨삭·메모·평가)를 담는다.
    콘티·파일 과제는 올린 그림/파일 원본(+피드백 그림)도 같이 담는다(PDF에 못 넣는 clip 파일 포함).
    파일명: 과목명_분반_과제명_학생이름_N차 (차수가 하나뿐이면 _N차 없이). 첨삭 "이전 버전"(같은 차수의 옛 첨삭)은 담지 않는다. */
@@ -13079,7 +13128,8 @@ async function submissionToPdfBlob(sub){
   return doc.output("blob");
 }
 function bulkDownloadAssignmentPdfs(assignment, submissionList, btn){
-  return bulkExportZip(assignment, submissionList, btn, "PDF", async (sub, base)=>[{name:base+".pdf", blob:await submissionToPdfBlob(sub)}]);
+  const all=bulkExpandRounds(submissionList);
+  askExportScope("PDF 내보내기", all.length-submissionList.length, prev=>bulkExportZip(assignment, prev?all:submissionList, btn, "PDF", async (sub, base)=>[{name:base+".pdf", blob:await submissionToPdfBlob(sub)}]));
 }
 
 /* 제출물 상세 — 첨삭 화면 (교수, 페이지). 기본은 원본 블록만 한 줄로 보여주고,
@@ -15224,7 +15274,7 @@ const GUIDE_SECTIONS=[
       <li>학생이 제출하면 화면 오른쪽 위에 <b>알림</b>이 뜹니다. 제출함에서 <b>[과제 확인]</b>만 눌러 읽었다는 표시를 남기거나, 제출물을 열어 항목별로 첨삭 · 메모를 달 수 있습니다.</li>
       <li>첨삭 화면 맨 아래에 <b>평가(총평)</b> 입력칸이 있고, <b>[피드백 전달]</b>을 누르면 학생에게 알림이 가며 자동으로 제출함으로 돌아옵니다.</li>
       <li>콘티 과제는 제출된 그림을 크게 열어 <b>그 위에 직접 그려</b> 피드백을 줄 수 있습니다(학생 원본은 지워지지 않습니다).</li>
-      <li>과제 폴더에서 제출물 전체를 <b>학생별 PDF로 묶어(zip) 내려받기</b>도 가능합니다.</li>
+      <li>과제 폴더에서 제출물 전체를 <b>학생별 PDF로 묶어(zip) 내려받기</b>도 가능합니다. 다시 낸 과제가 있으면 받기 전에 <b>최종 제출물만</b>(기본) 받을지 <b>이전 제출물도 함께</b> 받을지 고릅니다.</li>
     </ul>`},
   {title:"관리자 계정 기능", html:`
     <ul>

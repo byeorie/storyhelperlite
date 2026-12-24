@@ -2069,6 +2069,15 @@ mark.memo-hl .dh{background:transparent}
 /* 2026-11-24: 과제 관리 [과제별]|[학생별] 탭 + 학생별 보기 */
 .hub-view-tabs{max-width:280px}
 .hub-stu-class{max-width:220px}
+/* 2026-12-24: [과제별] 수업 필터(여러 개 선택) · PDF 받을 범위 고르기 */
+.hub-cls-dd{position:relative}
+.hub-cls-dd summary{max-width:240px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);cursor:pointer;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hub-cls-dd summary.on{border-color:var(--accent);font-weight:700}
+.hub-cls-panel{position:absolute;left:0;top:calc(100% + 4px);z-index:50;min-width:220px;max-width:min(340px,86vw);max-height:50vh;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--card);box-shadow:0 8px 24px rgba(0,0,0,.15)}
+.hub-cls-panel label{display:flex;gap:8px;align-items:flex-start;margin:0;padding:6px 4px;cursor:pointer;font-size:14px}
+.export-scope{display:flex;flex-direction:column;gap:12px;margin:10px 0 16px}
+.export-scope label{display:flex;gap:8px;align-items:flex-start;margin:0;cursor:pointer}
+.hub-cls-panel input,.export-scope input{width:auto;margin:3px 0 0;flex-shrink:0}
 .hub-stu-only{display:inline-flex;align-items:center;gap:4px;margin:0;cursor:pointer}
 .hub-stu-count{margin:4px 0}
 .hub-stu{padding:0}
