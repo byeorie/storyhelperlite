@@ -11704,7 +11704,7 @@ function rProfAssignHub(){
       <p class="hint">학생 한 명이 낸 제출물을 과제 폴더·차수별로 모아 봅니다. 학생 줄을 누르면 펼쳐지고, 제출물을 누르면 첨삭 화면이 열립니다(<b>[목록으로]</b>로 돌아옵니다).
         초록 = 첨삭 완료, 노랑 = 확인만 함, 흰색 = 아직 손대지 않음.</p>
       <div class="assign-folder-actions">
-        <select id="hubStuClass" class="hub-stu-class" title="분반(수업)으로 거르기"></select>
+        <details id="hubStuClass" class="hub-cls-dd"><summary title="분반(수업)으로 거르기 — 여러 개를 고를 수 있습니다">전체 분반</summary><div class="hub-cls-panel"></div></details>
         <label class="hint hub-stu-only"><input type="checkbox" id="hubStuOnly"> 제출한 학생만</label>
         <button type="button" class="btn ghost sm" id="hubStuReload">${ICONS.refresh} 새로고침</button>
         <button type="button" class="btn ghost sm hub-grade-btn" title="과목을 골라 학생×과제 점수표를 엑셀(.xlsx)로 내려받습니다">${ICONS.download} 성적 엑셀</button>
@@ -11751,7 +11751,6 @@ function initProfHubStudents(c){
   const draw=()=>{ if(data) drawProfHubStudents(c, data); };
   q.oninput=()=>{ hubSS("sh_hubStuFilter", q.value); draw(); };
   only.onchange=()=>{ hubSS("sh_hubStuOnly", only.checked?"1":"0"); draw(); };
-  sel.onchange=()=>{ hubSS("sh_hubStuClass", sel.value); draw(); };
   const load=async ()=>{
     const wrap=c.querySelector("#hubStuWrap");
     const [cres, ares, sres]=await Promise.all([apiFetch("professor-classes"), apiFetch("professor-assignments"), apiFetch("professor-student-submissions")]);
@@ -11759,11 +11758,7 @@ function initProfHubStudents(c){
     if(!cres.ok || !ares.ok || !sres.ok || !sres.body){ wrap.innerHTML=`<p class="hint">불러오지 못했습니다.</p>`; return; }
     data={classes:(cres.body&&cres.body.classes)||[], assigns:(ares.body&&ares.body.assignments)||[],
       students:sres.body.students||[], memberships:sres.body.memberships||[], submissions:sres.body.submissions||[]};
-    const saved=hubSS("sh_hubStuClass")||"";
-    const hasNone=data.assigns.some(a=>a.class_id==null);
-    sel.innerHTML=`<option value="">전체 분반</option>`+data.classes.map(cl=>`<option value="${cl.id}">${esc(classLabel(cl))}</option>`).join("")
-      +(hasNone?`<option value="none">수업 미지정 과제</option>`:"");
-    sel.value=[...sel.options].some(o=>o.value===saved)?saved:"";
+    fillHubClassFilter(sel, "sh_hubStuClass", "전체 분반", data.classes, data.assigns, draw);
     draw();
   };
   c.querySelector("#hubStuReload").onclick=load;
@@ -11771,7 +11766,7 @@ function initProfHubStudents(c){
 }
 function drawProfHubStudents(c, data){
   const wrap=c.querySelector("#hubStuWrap"); if(!wrap) return;
-  const cls=c.querySelector("#hubStuClass").value;
+  const cls=hubClassPicked("sh_hubStuClass");
   const q=(c.querySelector("#hubStuFilter").value||"").trim().toLowerCase();
   const onlySub=c.querySelector("#hubStuOnly").checked;
   const aMap=new Map(data.assigns.map(a=>[a.id, a]));
@@ -11780,14 +11775,13 @@ function drawProfHubStudents(c, data){
   data.memberships.forEach(m=>{ if(!memberOf.has(m.student_id)) memberOf.set(m.student_id, new Set()); memberOf.get(m.student_id).add(m.class_id); });
   /* 분반 필터 — 그 분반 과제 폴더에 낸 제출물만 남기고, 학생은 그 분반 수강생이거나 거기에 낸 적 있는 학생 */
   const subOk=s=>{ const a=aMap.get(s.assignment_id); if(!a) return false;
-    if(!cls) return true; if(cls==="none") return a.class_id==null; return a.class_id===Number(cls); };
+    return !cls.size || cls.has(a.class_id==null?"none":String(a.class_id)); };
   const subsBy=new Map();
   data.submissions.filter(subOk).forEach(s=>{ if(!subsBy.has(s.student_id)) subsBy.set(s.student_id, []); subsBy.get(s.student_id).push(s); });
   const people=data.students.filter(st=>{
     const mine=subsBy.get(st.id)||[];
     if(onlySub && !mine.length) return false;
-    if(cls && cls!=="none" && !mine.length && !(memberOf.get(st.id)||new Set()).has(Number(cls))) return false;
-    if(cls==="none" && !mine.length) return false;
+    if(cls.size && !mine.length && ![...(memberOf.get(st.id)||[])].some(id=>cls.has(String(id)))) return false;
     if(q && !(String(st.name||"").toLowerCase().includes(q) || String(st.username||"").toLowerCase().includes(q))) return false;
     return true;
   });
@@ -11834,7 +11828,7 @@ function drawProfHubStudents(c, data){
         <span class="hub-group-title">${esc(st.name||"")}</span><span class="hint">(${esc(st.username||"")})</span>
         ${clNames.length?`<span class="hint">${esc(clNames.join(", "))}</span>`:""}
         <span class="hint hub-stu-sum">${fl.length?`과제 ${fl.length}건 · 첨삭 완료 ${nDone} · 미확인 ${nTodo}`:"제출 없음"}</span>
-      </button>${fl.length?`<button type="button" class="btn ghost sm hub-stu-dl" data-dl="${st.id}" title="이 학생이 낸 과제를 zip 하나로 내려받습니다. 다시 낸 과제는 이전 제출물까지 받을지 고를 수 있습니다${cls?" — 지금 고른 분반의 과제만":""}">${ICONS.download} 과제 다운로드 <span class="hint">(${fl.length}건)</span></button>`:""}</div>
+      </button>${fl.length?`<button type="button" class="btn ghost sm hub-stu-dl" data-dl="${st.id}" title="이 학생이 낸 과제를 zip 하나로 내려받습니다. 다시 낸 과제는 이전 제출물까지 받을지 고를 수 있습니다${cls.size?" — 지금 고른 분반의 과제만":""}">${ICONS.download} 과제 다운로드 <span class="hint">(${fl.length}건)</span></button>`:""}</div>
       ${isOpen?`<div class="hub-stu-body">${body}</div>`:""}</div>`;
   }).join("");
   wrap.querySelectorAll(".hub-stu-head").forEach(b=>{
@@ -11859,9 +11853,29 @@ function drawProfHubStudents(c, data){
     b.onclick=()=>{ profReviewId=Number(b.dataset.review); profReviewVersion=null; profAssignFolderId=null; render(); window.scrollTo(0,0); };
   });
 }
-/* 2026-12-24: [과제별] 수업 필터 — 여러 수업을 체크. 아무것도 안 고르면 전체. 값은 수업 id 문자열(수업 미지정은 "none") */
-function hubClassPicked(){
-  try{ const v=JSON.parse(hubSS("sh_hubClass")||"[]"); return new Set((Array.isArray(v)?v:[v]).map(String)); }catch(e){ return new Set(); }
+/* 2026-12-24: 수업 필터([과제별]·[학생별] 공용) — 여러 수업을 체크. 아무것도 안 고르면 전체.
+   sessionStorage(key)에 수업 id 문자열 배열로 남긴다(수업 미지정은 "none") */
+function hubClassPicked(key){
+  try{ const v=JSON.parse(hubSS(key)||"[]"); return new Set((Array.isArray(v)?v:[v]).map(String)); }catch(e){ return new Set(); }
+}
+function fillHubClassFilter(dd, key, allLabel, classes, assigns, onChange){
+  const opts=classes.map(cl=>({v:String(cl.id), label:classLabel(cl)}));
+  if(assigns.some(a=>a.class_id==null)) opts.push({v:"none", label:"수업 미지정 과제"});
+  const saved=hubClassPicked(key);
+  const sum=dd.querySelector("summary"), panel=dd.querySelector(".hub-cls-panel");
+  panel.innerHTML=`<button type="button" class="btn ghost sm hub-cls-all">${allLabel} 보기</button>`
+    +opts.map(o=>`<label><input type="checkbox" value="${esc(o.v)}"${saved.has(o.v)?" checked":""}> <span>${esc(o.label)}</span></label>`).join("");
+  const boxes=[...panel.querySelectorAll("input")];
+  const sync=()=>{
+    const on=opts.filter((o,i)=>boxes[i].checked);
+    hubSS(key, JSON.stringify(on.map(o=>o.v)));
+    sum.textContent=!on.length?allLabel:on.length===1?on[0].label:`${on[0].label} 외 ${on.length-1}개`;
+    sum.classList.toggle("on", on.length>0);
+    panel.querySelector(".hub-cls-all").disabled=!on.length;
+  };
+  boxes.forEach(i=>{ i.onchange=()=>{ sync(); onChange(); }; });
+  panel.querySelector(".hub-cls-all").onclick=()=>{ boxes.forEach(i=>{ i.checked=false; }); sync(); onChange(); };
+  sync();   // 사라진 수업은 저장값에서도 빠진다
 }
 /* 펼친 수업 목록은 바깥을 누르거나 Esc를 누르면 닫는다 */
 document.addEventListener("click", e=>{ document.querySelectorAll("details.hub-cls-dd[open]").forEach(d=>{ if(!d.contains(e.target)) d.open=false; }); });
@@ -11869,7 +11883,7 @@ document.addEventListener("keydown", e=>{ if(e.key==="Escape") document.querySel
 function applyHubFilter(c){
   const q=(c.querySelector("#hubFilter").value||"").trim().toLowerCase();
   let shown=0;
-  const cls=hubClassPicked();
+  const cls=hubClassPicked("sh_hubClass");
   c.querySelectorAll("#hubWrap [data-title]").forEach(g=>{
     let rowsOn=0;
     g.querySelectorAll(".hub-row").forEach(r=>{ const ok=!cls.size || cls.has(r.dataset.cls); r.style.display=ok?"":"none"; if(ok) rowsOn++; });
@@ -11941,26 +11955,7 @@ async function loadProfAssignHub(c){
     </table></div>
     <p class="hint" id="hubNoMatch" style="display:none">조건과 맞는 과제가 없습니다.</p>`;
   /* 2026-12-20: 수업(분반)별 필터 — 고른 수업의 폴더 줄만 보이고, 줄이 하나도 없는 과제 묶음은 숨긴다 */
-  const cSel=c.querySelector("#hubClassSel");
-  if(cSel){
-    const opts=classes.map(cl=>({v:String(cl.id), label:classLabel(cl)}));
-    if(assigns.some(a=>a.class_id==null)) opts.push({v:"none", label:"수업 미지정 과제"});
-    const saved=hubClassPicked();
-    const sum=cSel.querySelector("summary"), panel=cSel.querySelector(".hub-cls-panel");
-    panel.innerHTML=`<button type="button" class="btn ghost sm hub-cls-all">전체 수업 보기</button>`
-      +opts.map(o=>`<label><input type="checkbox" value="${esc(o.v)}"${saved.has(o.v)?" checked":""}> <span>${esc(o.label)}</span></label>`).join("");
-    const boxes=[...panel.querySelectorAll("input")];
-    const sync=()=>{
-      const on=opts.filter((o,i)=>boxes[i].checked);
-      hubSS("sh_hubClass", JSON.stringify(on.map(o=>o.v)));
-      sum.textContent=!on.length?"전체 수업":on.length===1?on[0].label:`${on[0].label} 외 ${on.length-1}개`;
-      sum.classList.toggle("on", on.length>0);
-      panel.querySelector(".hub-cls-all").disabled=!on.length;
-    };
-    boxes.forEach(i=>{ i.onchange=()=>{ sync(); applyHubFilter(c); }; });
-    panel.querySelector(".hub-cls-all").onclick=()=>{ boxes.forEach(i=>{ i.checked=false; }); sync(); applyHubFilter(c); };
-    sync();   // 사라진 수업은 저장값에서도 빠진다
-  }
+  fillHubClassFilter(c.querySelector("#hubClassSel"), "sh_hubClass", "전체 수업", classes, assigns, ()=>applyHubFilter(c));
 
   /* 선택 — 검색으로 숨긴 줄은 [전체]·묶음 체크에서 빼고, 일괄 작업도 보이는 줄만 대상으로 한다 */
   const visible=el=>{ const tb=el.closest("tbody"), tr=el.closest("tr"); return (!tb || tb.style.display!=="none") && (!tr || tr.style.display!=="none"); };
@@ -12595,17 +12590,20 @@ function bulkSaveBlob(blob, fileName){
   a.href=URL.createObjectURL(blob); a.download=fileName; a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href), 60000);
 }
-/* 2026-12-24: PDF를 내려받기 전에 범위를 묻는다 — 기본은 최종 제출물(학생·종류마다 가장 최근 차수)만.
+function exportScopeHtml(prevCount){
+  return `<div class="export-scope">
+      <label><input type="radio" name="exportScope" value="last" checked> <span><b>최종 제출물만</b><br><span class="hint">학생마다 가장 최근에 낸 제출물만 받습니다.</span></span></label>
+      <label><input type="radio" name="exportScope" value="all"> <span><b>이전 제출물도 함께</b>${prevCount?` <span class="hint">(이전 제출물 ${prevCount}건 추가)</span>`:""}<br><span class="hint">다시 낸 과제는 1차 · 2차…를 모두 받습니다. 파일 이름에 _1차, _2차가 붙습니다.</span></span></label>
+    </div>`;
+}
+/* 2026-12-24: PDF·이미지를 내려받기 전에 범위를 묻는다 — 기본은 최종 제출물(학생·종류마다 가장 최근 차수)만.
    prevCount = 이전 차수 건수(모르면 생략). 0이면 고를 것이 없으므로 묻지 않고 바로 onOk(false). */
 function askExportScope(title, prevCount, onOk){
   if(prevCount===0){ onOk(false); return; }
   const overlay=document.createElement("div"); overlay.className="plot-modal-overlay";
   const box=document.createElement("div"); box.className="plot-modal";
   box.innerHTML=`<div class="plot-picker-top"><span class="plot-picker-title">${esc(title)}</span></div>
-    <div class="export-scope">
-      <label><input type="radio" name="exportScope" value="last" checked> <span><b>최종 제출물만</b><br><span class="hint">학생마다 가장 최근에 낸 제출물만 받습니다.</span></span></label>
-      <label><input type="radio" name="exportScope" value="all"> <span><b>이전 제출물도 함께</b>${prevCount?` <span class="hint">(이전 제출물 ${prevCount}건 추가)</span>`:""}<br><span class="hint">다시 낸 과제는 1차 · 2차…를 모두 받습니다. 파일 이름 끝에 _1차, _2차가 붙습니다.</span></span></label>
-    </div>
+    ${exportScopeHtml(prevCount)}
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button type="button" class="btn ghost" data-act="cancel">취소</button>
       <button type="button" class="btn" data-act="ok">${ICONS.download} 내려받기</button>
@@ -12996,6 +12994,7 @@ async function openClassImageExportModal(classId, btn){
       ${list.map(a=>`<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" value="${a.id}" ${a.submission_count>0?"checked":"disabled"}>
         ${esc(a.title)} <span class="hint">(${esc(TYPE_LABEL[a.type]||a.type)} · 제출 ${subCount(a)}건)</span></label>`).join("")}
     </div>
+    ${exportScopeHtml()}
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button type="button" class="btn ghost" data-act="cancel">취소</button>
       <button type="button" class="btn" data-act="ok">${ICONS.download} 내려받기</button>
@@ -13005,10 +13004,11 @@ async function openClassImageExportModal(classId, btn){
   overlay.addEventListener("click", e=>{ if(e.target===overlay) close(); });
   box.querySelector('[data-act="cancel"]').onclick=close;
   box.querySelector('[data-act="ok"]').onclick=()=>{
-    const ids=[...box.querySelectorAll("input:checked")].map(i=>Number(i.value));
+    const ids=[...box.querySelectorAll("input[type=checkbox]:checked")].map(i=>Number(i.value));
+    const prev=box.querySelector('input[value="all"]').checked;
     if(!ids.length){ alert("내보낼 과제를 하나 이상 골라 주세요."); return; }
     close();
-    bulkExportClass(classId, "image", btn, ids);
+    bulkExportClass(classId, "image", btn, ids, prev);
   };
 }
 
@@ -13020,7 +13020,8 @@ async function bulkFetchBlob(url){
   return r.blob();
 }
 function bulkDownloadAssignmentImages(assignment, submissionList, btn){
-  return bulkExportZip(assignment, submissionList, btn, "이미지", bulkImageFiles);
+  const all=bulkExpandRounds(submissionList);
+  askExportScope("이미지 내보내기", all.length-submissionList.length, prev=>bulkExportZip(assignment, prev?all:submissionList, btn, "이미지", bulkImageFiles));
 }
 async function bulkImageFiles(sub, base){
   {
